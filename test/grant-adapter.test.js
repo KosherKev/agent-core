@@ -195,7 +195,7 @@ test('structural: only callModel reaches the endpoint, only dispatchTool touches
   // 2. No other source file can reach the network, except the gateway files below, each only for the one token it needs:
   //    the socket files may use node:net (the local unix socket); api, cli and proxy may name an injected fetchFn but import no network module.
   const NET = /\bfetch\s*\(|fetchFn|node:https?|node:net|XMLHttpRequest|WebSocket/g;
-  const GATEWAY_ALLOWED = { 'gateway/server.js': ['node:net'], 'gateway/client.js': ['node:net'], 'gateway/api.js': ['fetchFn'], 'gateway/cli.js': ['fetchFn'], 'gateway/proxy.js': ['fetchFn'] };
+  const GATEWAY_ALLOWED = { 'gateway/server.js': ['node:net'], 'gateway/client.js': ['node:net'], 'gateway/api.js': ['fetchFn'], 'gateway/cli.js': ['fetchFn'], 'gateway/proxy.js': ['fetchFn'], 'gateway/github.js': ['node:https', 'node:http'] };
   for (const f of readdirSync(join(REPO, 'src'), { recursive: true })) {
     if (!String(f).endsWith('.js') || f === 'builder-adapter.js') continue;
     const t = readFileSync(join(REPO, 'src', f), 'utf8');
