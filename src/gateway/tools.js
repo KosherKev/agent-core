@@ -10,8 +10,8 @@ import { execFileSync, execFile } from 'node:child_process';
  * Linux candidates (usr-merged and split layouts) are the standard locations and are NOT confirmed on a Linux machine from here.
  */
 export const TOOL_CANDIDATES = Object.freeze({
-  darwin: Object.freeze({ id: ['/usr/bin/id'], ps: ['/bin/ps'], dscl: ['/usr/bin/dscl'], lsof: ['/usr/sbin/lsof'] }),
-  linux: Object.freeze({ id: ['/usr/bin/id', '/bin/id'], ps: ['/usr/bin/ps', '/bin/ps'], lsof: ['/usr/bin/lsof', '/usr/sbin/lsof', '/bin/lsof'] }),
+  darwin: Object.freeze({ id: ['/usr/bin/id'], ps: ['/bin/ps'], dscl: ['/usr/bin/dscl'], lsof: ['/usr/sbin/lsof'], git: ['/usr/bin/git'] }),
+  linux: Object.freeze({ id: ['/usr/bin/id', '/bin/id'], ps: ['/usr/bin/ps', '/bin/ps'], lsof: ['/usr/bin/lsof', '/usr/sbin/lsof', '/bin/lsof'], git: ['/usr/bin/git', '/bin/git'] }),
 });
 export const TOOL_ENV = Object.freeze({ LC_ALL: 'C', LANG: 'C' });
 
@@ -44,5 +44,20 @@ export function runToolAsync(name, args, { platform, statFn, exec = execFile } =
   return new Promise((res) => {
     let path; try { path = resolveTool(name, { platform, statFn }); } catch (err) { res({ err, out: '' }); return; }
     exec(path, args, base, (err, out) => res({ err, out }));
+  });
+}
+
+/**
+ * Run git (pushBranch) by its trusted absolute path, never by a PATH lookup. Unlike the tools above, the caller supplies the whole environment
+ * (the token travels only there) and a working directory. Resolves { code, stdout, stderr, killed, spawnError } and never rejects:
+ * a refused or missing git is { code: -1, spawnError: 'ENOENT' }. `maxBuffer` caps each of stdout and stderr; going over it kills the child.
+ */
+export function runGit(args, { cwd, env, timeout, maxBuffer, platform, statFn, exec = execFile } = {}) {
+  return new Promise((res) => {
+    let path;
+    try { path = resolveTool('git', { platform, statFn }); } catch (err) { res({ code: -1, stdout: '', stderr: String(err.message), killed: false, spawnError: 'ENOENT' }); return; }
+    exec(path, args, { cwd, env, timeout, maxBuffer, encoding: 'utf8', windowsHide: true }, (error, stdout, stderr) => res({
+      code: error ? (typeof error.code === 'number' ? error.code : -1) : 0, killed: Boolean(error?.killed), stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), spawnError: error && typeof error.code === 'string' ? error.code : null,
+    }));
   });
 }
