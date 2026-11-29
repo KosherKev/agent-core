@@ -145,8 +145,8 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
   }
 }
 
-const ask = (question) => new Promise((resolve) => {
-  const rl = createInterface({ input: process.stdin, output: process.stderr });
+export const ask = (question, { input = process.stdin, output = process.stderr } = {}) => new Promise((resolve) => {
+  const rl = createInterface({ input, output });
   rl.question(question, (a) => { rl.close(); resolve(a); });
   rl.on('close', () => resolve(''));
 });
@@ -210,7 +210,7 @@ async function grantCommand(args, { home, io, deps }) {
   const tty = deps.isTTY ?? Boolean(process.stdin.isTTY);
   if (tty) {
     // On a terminal the answer is always asked for: --yes is for when there is no terminal.
-    const answer = String(await (deps.ask ?? ask)('approve? (y/N) ')).trim().toLowerCase();
+    const answer = String(await (deps.ask ?? ((q) => ask(q, deps.askIo)))('approve? (y/N) ')).trim().toLowerCase();
     if (answer !== 'y') return fail('not approved (answer was not "y")');
   } else if (!yes) return fail('there is no terminal to ask on; run it again with --yes to approve');
   const r = approveGrant({ dir, grant, now }, gd);

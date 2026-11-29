@@ -4,7 +4,9 @@ import { mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFil
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalize, grantHash, createApprovedGrants, approveGrant, listApproved, revokeGrant, preflightApprove } from '../src/gateway/grants.js';
-import { main, EXIT, USAGE } from '../src/gateway/cli.js';
+import { main, EXIT, USAGE, ask } from '../src/gateway/cli.js';
+import { PassThrough } from 'node:stream';
+import { spawnSync } from 'node:child_process';
 import { runDoctor } from '../src/gateway/doctor.js';
 import { createGatewayApi } from '../src/gateway/api.js';
 import { loadConfig, validateConfig, defaultConfig } from '../src/gateway/config.js';
@@ -428,4 +430,36 @@ test('every module under src/gateway/ imports only src/gateway, src/grant, src/l
     const src = readFileSync(new URL(f, dir), 'utf8');
     for (const m of src.matchAll(/from '(\.[^']+)'/g)) assert.ok(/^\.\/[a-z-]+\.js$|^\.\.\/(grant|ledger)\/index\.js$|^\.\.\/validators\.js$|^\.\.\/self-model\.js$/.test(m[1]), `${f}: ${m[1]}`);
   }
+});
+
+// ---------- the REAL ask (no injection) ----------
+const askWith = (text) => { const input = new PassThrough(); const output = new PassThrough(); const p = ask('approve? (y/N) ', { input, output }); if (text !== null) input.write(text); input.end(); return p; };
+
+test('real ask: returns what was typed for "y\\n", "n\\n", an empty line and EOF without a newline', async () => {
+  assert.equal(await askWith('y\n'), 'y');
+  assert.equal(await askWith('n\n'), 'n');
+  assert.equal(await askWith('\n'), '');
+  assert.equal(await askWith('y'), 'y'); // EOF without a newline still delivers the answer
+  assert.equal(await askWith(null), ''); // EOF with nothing typed is an empty answer, and the promise settles
+});
+
+test('real ask over a real piped stdin of a child process (the way the VM proof hit the defect)', () => {
+  const code = `import { ask } from ${JSON.stringify(new URL('../src/gateway/cli.js', import.meta.url).href)}; const a = await ask('q? '); process.stdout.write('[' + a + ']');`;
+  for (const [input, want] of [['y\n', '[y]'], ['n\n', '[n]'], ['', '[]'], ['y', '[y]']]) {
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { input, encoding: 'utf8' });
+    assert.equal(r.stdout, want, JSON.stringify(input));
+  }
+});
+
+test('agent grant approve on a simulated terminal goes through the real ask: "y" approves, "n" and EOF do not', async () => {
+  const run = async (typed) => {
+    const t = tempHome(); const grant = g(); const f = grantFile(grant);
+    const input = new PassThrough(); const output = new PassThrough();
+    if (typed !== null) input.write(typed); input.end();
+    const r = await cli(t, ['grant', 'approve', f, '--yes'], { isTTY: true, askIo: { input, output } });
+    return { r, approved: createApprovedGrants(t.config.grants_dir).check(grant).ok, prompt: output.read()?.toString() ?? '' };
+  };
+  const yes = await run('y\n');
+  assert.equal(yes.r.code, EXIT.OK, yes.r.err); assert.equal(yes.approved, true); assert.match(yes.prompt, /approve\? \(y\/N\)/);
+  for (const typed of ['n\n', '\n', null, 'yes\n']) { const x = await run(typed); assert.equal(x.r.code, EXIT.FAILED, String(typed)); assert.equal(x.approved, false); }
 });
