@@ -1,4 +1,6 @@
 import { join } from 'node:path';
+import { readFileSync, statSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { randomBytes } from 'node:crypto';
 import { agentHome, loadConfig } from './config.js';
 import { runInit } from './init.js';
@@ -17,6 +19,8 @@ import { buildReport } from '../ledger/index.js';
 import { request } from './client.js';
 import { DEFAULT_PRICE_FILE } from '../grant/index.js';
 import { makeRedactor } from './credentials.js';
+import { createApprovedGrants, approveGrant, preflightApprove, listApproved, revokeGrant, MAX_GRANT_FILE_BYTES } from './grants.js';
+import { validateGrant } from '../validators.js';
 
 export const USAGE = `usage: agent <command>
   init           create AGENT_HOME, config.json and directories (never overwrites)
@@ -27,6 +31,9 @@ export const USAGE = `usage: agent <command>
   status         show config, gateway reachability and ledger totals
   ledger:report  print the per-grant ledger report
   gateway        run the gateway (as the gateway user)
+  grant approve <file> [--yes]   (gateway user only) approve a grant file; asks "approve? (y/N)" on a terminal, needs --yes without one
+  grant list                     (gateway user only) approved grants: hash prefix, task_id, expires_at, expired yes/no
+  grant revoke <hash>            (gateway user only) delete an approval; blocks NEW runs only, a run already open keeps running
   run, upgrade   not implemented in M1a (run is gated by doctor)`;
 
 export const EXIT = Object.freeze({ OK: 0, FAILED: 1, NOT_IMPLEMENTED: 2, USAGE: 64 });
@@ -49,9 +56,10 @@ export async function startGateway({ home = agentHome(), getPeerUid, serverOpts 
   const runs = createRunStore(config.runs_dir, { now, maxBytes: config.run_file_max_bytes });
   const runnerGid = resolveGroup(config.runner_group);
   const access = getPeerUid ? 'kernel-permissions+peer-uid-probe' : 'kernel-permissions-only (no peer-uid probe configured)';
-  const layoutInfo = () => ({ config_version: config.config_version, home: config.home, socket_dir: config.socket_dir, socket_path: config.socket_path, credentials_file: config.credentials_file, ledger_dir: config.ledger_dir, runs_dir: config.runs_dir, pid_file: config.pid_file, gateway_uid: config.identities.gateway_uid, runner_group: config.runner_group, runner_gid: runnerGid });
+  const layoutInfo = () => ({ config_version: config.config_version, home: config.home, socket_dir: config.socket_dir, socket_path: config.socket_path, credentials_file: config.credentials_file, ledger_dir: config.ledger_dir, runs_dir: config.runs_dir, pid_file: config.pid_file, grants_dir: config.grants_dir, gateway_uid: config.identities.gateway_uid, runner_group: config.runner_group, runner_gid: runnerGid });
   const instanceId = randomBytes(16).toString('hex');
-  const api = createGatewayApi({ config, store, runs, credentials, priceTable: table, now, transport, access, layoutInfo, instanceId, log: (l) => log(redact(l)), makeSink: (runId) => createSpendSink(join(config.runs_dir, `${runId.replace(/:/g, '_')}.spend.jsonl`), redact) });
+  const approvals = createApprovedGrants(config.grants_dir).check;
+  const api = createGatewayApi({ config, store, runs, credentials, priceTable: table, now, transport, access, layoutInfo, approvals, instanceId, log: (l) => log(redact(l)), makeSink: (runId) => createSpendSink(join(config.runs_dir, `${runId.replace(/:/g, '_')}.spend.jsonl`), redact) });
   const gw = createGatewayServer({ api, config, getPeerUid, log: (l) => log(redact(l)), ...serverOpts });
   await gw.start();
   return { gw, api, config };
@@ -102,6 +110,7 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
         if (failed) { io.err('ledger:report: one or more ledgers failed verification'); return EXIT.FAILED; }
         return EXIT.OK;
       }
+      case 'grant': return await grantCommand(argv.slice(1), { home, io, deps });
       case 'run': {
         // No flag, argument or environment variable skips this. A failing doctor blocks every run.
         const r = await doctor();
@@ -134,4 +143,77 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
     io.err(`agent ${cmd ?? ''}: ${String(err?.message ?? 'failed').slice(0, 300)}`);
     return EXIT.FAILED;
   }
+}
+
+const ask = (question) => new Promise((resolve) => {
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  rl.question(question, (a) => { rl.close(); resolve(a); });
+  rl.on('close', () => resolve(''));
+});
+
+/**
+ * `agent grant approve|list|revoke`: gateway user only. deps (tests): { getuid, isTTY, ask(question) -> answer, now, grantsDeps }.
+ * Revoking blocks NEW runs only; it never ends a run that is already open.
+ */
+async function grantCommand(args, { home, io, deps }) {
+  const sub = args[0];
+  const fail = (m) => { io.err(`agent grant: ${m}`); return EXIT.FAILED; };
+  if (!['approve', 'list', 'revoke'].includes(sub)) { io.err(USAGE); return EXIT.USAGE; }
+  const loaded = loadConfig(home);
+  if (!loaded.valid) return fail(`cannot read the config (${String(loaded.errors[0]).slice(0, 150)}); this command is for the gateway user`);
+  const config = loaded.config;
+  const uid = (deps.getuid ?? (() => (typeof process.getuid === 'function' ? process.getuid() : -1)))();
+  if (uid !== config.identities.gateway_uid) return fail(`only the gateway user (uid ${config.identities.gateway_uid}) may approve, list or revoke grants; this process runs as uid ${uid}`);
+  const dir = config.grants_dir;
+  const gd = deps.grantsDeps ?? {};
+  const now = (deps.now ?? Date.now)();
+  if (sub === 'list') {
+    if (args.length !== 1) { io.err(USAGE); return EXIT.USAGE; }
+    const all = listApproved(dir, gd);
+    if (!all.length) io.out('no approved grants');
+    for (const a of all) {
+      if (!a.ok) { io.out(`${a.hash.slice(0, 12)}  UNREADABLE (${a.reason})`); continue; }
+      const exp = Date.parse(a.grant?.expires_at);
+      io.out(`${a.hash.slice(0, 12)}  ${a.grant?.task_id}  ${a.grant?.expires_at}  expired ${Number.isFinite(exp) && exp > now ? 'no' : 'yes'}`);
+    }
+    return EXIT.OK;
+  }
+  if (sub === 'revoke') {
+    if (args.length !== 2) { io.err(USAGE); return EXIT.USAGE; }
+    const want = String(args[1]);
+    if (!/^[0-9a-f]{8,64}$/.test(want)) return fail('give the grant hash (at least 8 lowercase hex characters, see `agent grant list`)');
+    const hits = listApproved(dir, gd).filter((a) => a.hash.startsWith(want));
+    if (hits.length === 0) return fail('no approved grant has this hash');
+    if (hits.length > 1) return fail('that hash prefix matches more than one approval; give more characters');
+    revokeGrant(dir, hits[0].hash, gd);
+    io.out(`revoked ${hits[0].hash}`);
+    io.out('This blocks NEW runs with this grant only. It does not stop a run that is already open; that run keeps its budget until it ends.');
+    return EXIT.OK;
+  }
+  // approve
+  const yes = args.includes('--yes');
+  const rest = args.slice(1).filter((a) => a !== '--yes');
+  if (rest.length !== 1 || rest[0].startsWith('--')) { io.err(USAGE); return EXIT.USAGE; }
+  let grant;
+  try {
+    const st = (deps.statFile ?? statSync)(rest[0]);
+    if (!st.isFile() || st.size > MAX_GRANT_FILE_BYTES) return fail('the grant file must be a regular file of at most 64 KiB');
+    grant = JSON.parse((deps.readGrantFile ?? ((p) => readFileSync(p, 'utf8')))(rest[0]));
+  } catch { return fail('cannot read the grant file as JSON'); }
+  const v = validateGrant(grant);
+  if (!v.valid) return fail(`the grant is invalid: ${v.errors.join('; ').slice(0, 200)}`);
+  const pre = preflightApprove({ dir, grant, now }, gd);
+  if (!pre.ok) return fail(`refusing: ${pre.reason}`);
+  const b = grant.budget ?? {}; const sc = grant.scope ?? {};
+  io.out([`task_id:        ${grant.task_id}`, `repos:          ${(sc.repos ?? []).join(', ')}`, `paths:          ${(sc.paths ?? []).join(', ')}`, `max_usd:        ${b.max_usd}`, `max_tool_calls: ${b.max_tool_calls}`, `expires_at:     ${grant.expires_at}`, `risk tiers:     ${(grant.allowed_risk_tiers ?? []).join(', ')}`, `hash:           ${pre.hash}`].join('\n'));
+  if (pre.already) { io.out('already approved; nothing to do'); return EXIT.OK; }
+  const tty = deps.isTTY ?? Boolean(process.stdin.isTTY);
+  if (tty) {
+    // On a terminal the answer is always asked for: --yes is for when there is no terminal.
+    const answer = String(await (deps.ask ?? ask)('approve? (y/N) ')).trim().toLowerCase();
+    if (answer !== 'y') return fail('not approved (answer was not "y")');
+  } else if (!yes) return fail('there is no terminal to ask on; run it again with --yes to approve');
+  const r = approveGrant({ dir, grant, now }, gd);
+  io.out(r.created ? `approved ${r.hash}` : 'already approved; nothing to do');
+  return EXIT.OK;
 }
