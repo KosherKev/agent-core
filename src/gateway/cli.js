@@ -147,8 +147,12 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
 
 export const ask = (question, { input = process.stdin, output = process.stderr } = {}) => new Promise((resolve) => {
   const rl = createInterface({ input, output });
-  rl.question(question, (a) => { rl.close(); resolve(a); });
-  rl.on('close', () => resolve(''));
+  let answered = false;
+  // rl.close() emits 'close' synchronously, so the answer is resolved BEFORE closing; 'close' alone (EOF with no answer) resolves ''.
+  rl.on('close', () => { if (!answered) { answered = true; resolve(''); } });
+  // At EOF an unterminated last line ("y" with no newline) is delivered as a 'line' event, not to the question callback.
+  rl.on('line', (l) => { if (!answered) { answered = true; resolve(l); rl.close(); } });
+  rl.question(question, (a) => { if (!answered) { answered = true; resolve(a); rl.close(); } });
 });
 
 /**
