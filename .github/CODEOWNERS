@@ -37,3 +37,4 @@
 /package-lock.json @KosherKev
 /scripts/ @KosherKev
 /src/validators.js @KosherKev
+/test/gateway-grants.test.js @KosherKev
