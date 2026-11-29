@@ -17,7 +17,7 @@ export function realStat(path) {
 /**
  * The platform's well-known root-level system symlinks that are allowed on a trust path. ONLY these, ONLY at the top of the filesystem,
  * ONLY when the link is owned by root and points exactly at the listed target. macOS keeps /var (and /tmp, /etc) under /private; only /var is
- * needed (the default socket_dir is /var/run/agent-gateway and temp dirs live under /var/folders). Linux has none: any symlink fails.
+ * needed (the macOS default socket_dir is /var/run/agent-gateway and temp dirs live under /var/folders). Linux has none: any symlink fails.
  * Stricter alternative considered and rejected: requiring the configured path to equal its realpath would refuse every /var/... path on
  * macOS, including the documented setup, so the explicit list is the strictest option that still works.
  */

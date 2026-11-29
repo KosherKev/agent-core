@@ -36,3 +36,4 @@ schemas/
 package.json
 package-lock.json
 scripts/
+src/validators.js
