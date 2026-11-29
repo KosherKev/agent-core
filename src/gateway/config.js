@@ -13,7 +13,7 @@ export function agentHome(env = process.env) {
 
 export const configPath = (home) => join(home, 'config.json');
 
-const TOP_KEYS = ['config_version', 'socket_dir', 'socket_path', 'runner_group', 'ledger_dir', 'credentials_file', 'runs_dir', 'pid_file', 'identities', 'allowed_peer_uids', 'providers',
+const TOP_KEYS = ['config_version', 'socket_dir', 'socket_path', 'runner_group', 'ledger_dir', 'credentials_file', 'runs_dir', 'pid_file', 'grants_dir', 'identities', 'allowed_peer_uids', 'providers',
   'provider_timeout_ms', 'idle_timeout_ms', 'max_response_bytes', 'max_request_bytes', 'max_connections', 'shutdown_grace_ms', 'request_read_timeout_ms', 'request_cache_max', 'run_file_max_bytes'];
 /** Limits: [default, min, max]. All integers. */
 export const LIMITS = Object.freeze({
@@ -58,6 +58,7 @@ export function validateConfig(raw, home) {
   for (const k of Object.keys(raw)) if (!TOP_KEYS.includes(k)) errors.push(`unknown key "${k.slice(0, 40)}"`);
   for (const k of ['socket_dir', 'ledger_dir', 'credentials_file', 'runs_dir', 'pid_file']) if (!isPath(raw[k])) errors.push(`${k} must be a non-empty path string`);
   if (raw.socket_path !== undefined && !isPath(raw.socket_path)) errors.push('socket_path must be a non-empty path string');
+  if (raw.grants_dir !== undefined && !isPath(raw.grants_dir)) errors.push('grants_dir must be a non-empty path string');
   if (isPath(raw.socket_dir) && !isAbsolute(raw.socket_dir)) errors.push('socket_dir must be an absolute path (it lives outside AGENT_HOME)');
   const grp = raw.runner_group;
   if (!(typeof grp === 'string' && GROUP_NAME.test(grp)) && !isUid(grp)) errors.push('runner_group must be a group name or a non-negative integer gid');
@@ -92,10 +93,12 @@ export function validateConfig(raw, home) {
   if (dirname(socketPath) !== socketDir) errors.push('socket_path must be directly inside socket_dir');
   if (inside(socketDir, home) || inside(home, socketDir)) errors.push('socket_dir and AGENT_HOME must be separate directories (the runner reaches the socket but never the state)');
   for (const k of ['ledger_dir', 'credentials_file', 'runs_dir', 'pid_file']) if (!inside(at(raw[k]), home) || at(raw[k]) === home) errors.push(`${k} must be inside AGENT_HOME`);
+  const grantsDir = at(raw.grants_dir ?? 'grants');
+  if (!inside(grantsDir, home) || grantsDir === home) errors.push('grants_dir must be inside AGENT_HOME and not AGENT_HOME itself');
   if (errors.length) return { valid: false, errors, config: null };
   const config = Object.freeze({
     config_version: CONFIG_VERSION, home,
-    socket_dir: socketDir, socket_path: socketPath, runner_group: raw.runner_group, ledger_dir: at(raw.ledger_dir), credentials_file: at(raw.credentials_file), runs_dir: at(raw.runs_dir), pid_file: at(raw.pid_file),
+    socket_dir: socketDir, socket_path: socketPath, runner_group: raw.runner_group, ledger_dir: at(raw.ledger_dir), credentials_file: at(raw.credentials_file), runs_dir: at(raw.runs_dir), pid_file: at(raw.pid_file), grants_dir: grantsDir,
     identities: Object.freeze({ gateway_uid: ids.gateway_uid, runner_uid: ids.runner_uid }),
     allowed_peer_uids: Object.freeze([...(raw.allowed_peer_uids ?? [])]),
     ...Object.fromEntries(Object.entries(LIMITS).map(([k, [d]]) => [k, raw[k] ?? d])),
@@ -122,7 +125,7 @@ export function defaultConfig({ gatewayUid, runnerUid, socketDir = defaultSocket
   return {
     config_version: CONFIG_VERSION,
     socket_dir: socketDir, runner_group: runnerGroup,
-    ledger_dir: 'ledger', credentials_file: 'credentials.json', runs_dir: 'runs', pid_file: 'gateway.pid',
+    ledger_dir: 'ledger', credentials_file: 'credentials.json', runs_dir: 'runs', pid_file: 'gateway.pid', grants_dir: 'grants',
     identities: { gateway_uid: gatewayUid, runner_uid: runnerUid },
     providers: {},
   };
