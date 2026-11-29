@@ -38,3 +38,4 @@ package-lock.json
 scripts/
 src/validators.js
 test/gateway-grants.test.js
+test/gateway-push.test.js

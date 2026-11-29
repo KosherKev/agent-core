@@ -112,6 +112,10 @@
       "path": "src/gateway/proxy.js"
     },
     {
+      "name": "gateway/push",
+      "path": "src/gateway/push.js"
+    },
+    {
       "name": "gateway/runs",
       "path": "src/gateway/runs.js"
     },

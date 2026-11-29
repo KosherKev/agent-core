@@ -22,7 +22,7 @@ function setup() {
   const raw = { ...t.raw, identities: { gateway_uid: GW, runner_uid: RUNNER }, runner_group: GID };
   writeFileSync(join(t.home, 'config.json'), JSON.stringify(raw));
   const cfg = { ...t.config, identities: { gateway_uid: GW, runner_uid: RUNNER }, runner_group: GID };
-  const layout = { config_version: 1, home: t.home, socket_dir: cfg.socket_dir, socket_path: cfg.socket_path, credentials_file: cfg.credentials_file, ledger_dir: cfg.ledger_dir, runs_dir: cfg.runs_dir, pid_file: cfg.pid_file, grants_dir: cfg.grants_dir, gateway_uid: GW, runner_group: GID, runner_gid: GID };
+  const layout = { config_version: 1, home: t.home, socket_dir: cfg.socket_dir, socket_path: cfg.socket_path, credentials_file: cfg.credentials_file, ledger_dir: cfg.ledger_dir, runs_dir: cfg.runs_dir, pid_file: cfg.pid_file, grants_dir: cfg.grants_dir, inbox_dir: cfg.inbox_dir, gateway_uid: GW, runner_group: GID, runner_gid: GID };
   return { t, cfg, layout };
 }
 /** Every probe healthy. Each test breaks exactly one thing. */
@@ -38,6 +38,7 @@ function healthy(s, o = {}) {
   const disc = { socket_path: cfg.socket_path, instance_id: IID, gateway_uid: GW, gateway_gid: GID, pid: PID };
   return {
     uid: () => RUNNER,
+    gitVersion: () => [2, 54],
     readConfig: (h) => ({ valid: true, errors: [], config: cfg, home: h }),
     stat: (p) => table[p] ?? { ok: false, code: 'ENOENT' },
     symlinkComponent: () => ({ ok: true, link: null }),
@@ -156,6 +157,15 @@ test('--only limits what is reported (and what decides the result)', async () =>
   const r = await run(s, healthy(s, { tcpListeners: async () => ['x'] }), { only: ['a', 'b'] });
   assert.deepEqual(r.checks.map((c) => c.id), ['a', 'b']); assert.equal(r.ok, true);
   assert.equal((await run(s, healthy(s, { tcpListeners: async () => ['x'] }), { only: ['f'] })).ok, false);
+});
+
+test('doctor (a) fails when git is missing or older than 2.31 (pushBranch cannot work without it)', async () => {
+  const s = setup();
+  for (const gitVersion of [() => null, async () => [2, 30], () => { throw new Error('boom'); }, undefined]) {
+    const r = await run(s, healthy(s, { gitVersion }));
+    assert.equal(byId(r, 'a').ok, false); assert.match(byId(r, 'a').why, /git is missing or older than 2\.31/);
+  }
+  for (const gitVersion of [() => [2, 31], async () => [3, 0]]) assert.equal(byId(await run(s, healthy(s, { gitVersion })), 'a').ok, true);
 });
 
 const deniedProbes = (s, o = {}) => healthy(s, { readConfig: () => ({ valid: false, errors: ['denied'], config: null, denied: true }), tryRead: () => 'denied', ...o });

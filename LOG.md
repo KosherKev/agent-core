@@ -1,5 +1,63 @@
 # LOG
 
+## 2026-11-29 (pushBranch https bundle fetch, M1b-2b)
+- Task: allow the local bundle fetch with an https remote. Branch: task/gateway-push-branch (fast-forward). Start sha: c605bde78c48b78d28dec149f21ba707365d3708. New tip: see the task summary.
+- Files changed: src/gateway/push.js, test/gateway-push.test.js, docs/gateway.md, LOG.md.
+- Item 1: chose a narrow per-call option (`allowFile` on `run()`, passed only by the bundle fetch; `hardening()` adds `protocol.file.allow=always` after the other flags, only when the remote is https). Loosening `hardening()` would have allowed `file` on ls-remote, fetch and push as well.
+- Tests: two new (https remote with a real bundle through real git; exactly one call carries `protocol.file.allow=always`, it is the bundle fetch, no network call does). Network calls are served from a local bare repo by an injected exec; local calls run unmodified. Shown to fail first by restoring the old push.js: both fail (32 pass, 2 fail), and pass with the fix.
+- Still unproven: the Linux VM proof. Hand items for Kevin: as in the M1b-2 entry below.
+
+## 2026-11-29 (Gateway pushBranch, M1b-2)
+- Task: gateway pushBranch (M1b-2). requestMerge is not implemented.
+- Branch: task/gateway-push-branch. Start sha: b3d1de3c3ded9cfbdcb7a27d2394c0a01c74de1f.
+- Pushed tip sha: see the task summary (a sha cannot be written into the commit that holds it).
+- Files changed: src/gateway/push.js (new), src/gateway/{api,cli,config,credentials,doctor,init,probes,tools}.js, test/gateway-push.test.js (new), test/gateway-{api,doctor,helpers}.test.js / helpers, docs/gateway.md, self-model.json (generated, see below), LOG.md. Locked paths are touched on purpose; the guard will say so.
+
+### Per-item notes
+1. Credentials: optional top-level `github: { token }` (nothing else allowed in it; unknown top-level keys still refused; bad entries refused without echoing the token). The token and its Authorization-header base64 form join the redactor; GitHub token shapes (`ghp_`, `github_pat_`, ...) are also scrubbed by pattern. The token reaches git only through the environment (`GIT_CONFIG_COUNT`/`KEY_0`/`VALUE_0` = `http.<remote_base>.extraheader`), never argv or a URL, and only on network calls; chosen over an askpass script because it needs no file. Needs git 2.31+. Proven: a test records every argv and env (fake `exec` around the real runner) and a test shows this git honours the env mechanism.
+2. Config: `inbox_dir` (default `inbox`, inside AGENT_HOME, not equal to it; init creates it 0700) and `github: { remote_base, push_max_bytes }` (remote_base https only, or an absolute local path so tests can use a bare repo). config_version stays 1. `inbox_dir` is in `layoutInfo`; doctor (d) denies the runner read and list of it and FAILS when the gateway does not report it; a missing or unsafe inbox gives a path-free message to the runner, a log line with the path on the gateway, and an `inbox:` line in `agent status`. Doctor (a) now also fails if git is missing or older than 2.31 (new probe `gitVersion`).
+3. `pushBranch` in api.js and the new `src/gateway/push.js`, as specified: open run only; repo in `scope.repos` exactly; branch exactly `task/<task_id>`; the grant stored at `openRun` is the one used; size cap; hardened git; bundle verify then fetch into a private ref; descendant-of-default-tip and fast-forward rules; raw diff of every changed path; forbidden-path, symlink and submodule refusals; `.github/` always refused; scope check; locked paths reported; push without force; the remote must show the head afterwards; record in `<runs_dir>/<run_id>.pushes.jsonl` (0600, append-only, fsynced). Error codes as listed in the spec, plus `run_not_open`, `busy` and `push_record_failed` (pushed but the record could not be written).
+4. Tests: `test/gateway-push.test.js` (32 tests, real git against temp bare repos): happy path, second fast-forward push, locked paths reported, behind main, rewritten history, no-change bundle, wrong branches, repos not in scope, out-of-scope edits/deletions/siblings, symlink and submodule, `.github/` under every scope, backslash path, the path rules as units, over-cap bundle, corrupt/truncated/empty/multi-ref/non-base64 bundles, missing prerequisites, ended/unknown/unapproved run, expired grant, busy, hooks and hostile attributes never run (including a hook planted in the inbox repo), hardening environment and flags, token never in argv/URL/log/error/file, https without token, missing git, missing and unsafe inbox, remote rejection scrubbed, config, credentials, doctor, import hygiene. The old test that asserted `pushBranch` is `not_implemented` now asserts `requestMerge` only and that `pushBranch` refuses a run that is not open.
+5. docs/gateway.md: new section "pushBranch (M1b-2)" with the contract, config keys, credentials entry, hardening, size limit, threat notes and the explicit "NOT yet proven on Linux or against real GitHub".
+
+### Request-size-limit finding (STOP item in the spec)
+The socket server refuses a request line over `max_request_bytes` (default 1 MiB, at most 16 MiB). `push_max_bytes` defaults to 5 MiB, which is about 7 MB as base64 plus JSON. So with the default config only bundles of roughly 700 KB or less can arrive; the cap is only reachable after the operator raises `max_request_bytes` (8 MiB is enough for the default cap). I did NOT raise either limit and did not stop the work, because nothing here depends on it: the gateway enforces its own cap in `pushBranch` regardless. It is a configuration fact for Kevin to decide (raise the default, lower `push_max_bytes`, or both). It is documented in docs/gateway.md.
+
+### Conflict found and how I resolved it (read this)
+`src/gateway/tools.js` and `test/gateway-tools.test.js` enforce that nothing under src/gateway runs an external command by bare name or imports child_process, except tools.js, which resolves a trusted root-owned absolute path. The spec asked for git with "no inherited env except PATH". I followed the repo's rule: git is resolved as `/usr/bin/git` (macOS) or `/usr/bin/git`, `/bin/git` (Linux) through `tools.js` (new `runGit`, new `git` candidates), refused if not root-owned or group/world writable, and the child gets a FIXED `PATH=/usr/bin:/bin` rather than the gateway's. Consequences: a Homebrew git (user-owned) or `/usr/local/bin/git` is not used; a Linux git elsewhere needs an added candidate. `push.js` imports `./tools.js`, not child_process.
+
+### scope.paths matching convention
+Found in ADR 0004 and `src/builder-confine.js`: literal prefix on whole segments, `.`/empty segments dropped, NFC, case-sensitive, `""`/`.`/`./`/`*`/`**` mean every path, no globs. I reimplemented it as `pathInScope` in push.js (a gateway module may not import `builder-confine.js`) and pinned it with tests. `src/**` therefore matches nothing, same as everywhere else.
+
+### Unlocked imports
+`src/gateway/push.js` imports only `node:` modules and `./tools.js`. `src/gateway/probes.js` now also imports `./push.js`. The only unlocked module anything under src/gateway/ imports is still `src/self-model.js` (from probes.js). Everything else is under src/gateway, src/grant, src/ledger or the locked `src/validators.js`.
+
+### Git environment hardening list
+Trusted absolute git, argv array, no shell, timeout (60 s local, 120 s network), output cap; env = fixed PATH, HOME=inbox_dir, GIT_CONFIG_NOSYSTEM=1, GIT_CONFIG_GLOBAL=/dev/null, GIT_ATTR_NOSYSTEM=1, GIT_TERMINAL_PROMPT=0, GIT_ASKPASS, GIT_OPTIONAL_LOCKS=0, GIT_NO_REPLACE_OBJECTS=1, LC_ALL=C (+ token vars on network calls only); config on every call: core.hooksPath=<empty gateway dir>, protocol.allow=never plus only the remote scheme, transfer/fetch/receive.fsckObjects, submodule.recurse=false, core.fsmonitor=false, empty credential.helper, http.followRedirects=false, core.symlinks=false; `--no-recurse-submodules`, `--no-tags`, `--no-write-fetch-head`, `diff --no-ext-diff --no-textconv`; the inbox repo is created from an empty template; no checkout, ever. A test caught one real gap while I wrote it: the cleanup `update-ref -d` ran without the hooks override and fired a planted `reference-transaction` hook; fixed.
+
+### Deviations and decisions
+- `self-model.json` changed (regenerated): the new module changes the self-model, so `check:self-model` needs it. Not in the spec's allowed list; not locked.
+- The private ref is `refs/inbox/<20 hex of sha256(run_id)>`, not `refs/inbox/<run_id>`: run ids may contain `:` and other characters that are not valid in ref names.
+- Runs that expired: a run whose grant has expired since `openRun` cannot push (`push_not_allowed`). Not in the spec; fail closed.
+- Tool-call counting: the meter only counts model reservations and offers no way to count another call, so a push is not counted (spec: skip and record).
+- Inbox remote default branch is read from the remote's `HEAD` symref (`ls-remote --symref`).
+- A bundle with several heads is refused; a push of a head equal to the remote task tip is allowed (a no-op push).
+- Apple's `/usr/bin/git` (2.54.0 here) passed the trusted-tool check on this Mac; on Linux the candidates are not confirmed from here.
+
+### Tests and counts
+- `npm test`: Node 22.23.5 860 tests, 860 pass, 0 fail; Node 24.22.3 860/860, 0 skipped (baseline 827; +33). `npm run check:self-model` up to date on both.
+- Refusals shown to fail when their check is removed: (1) scope paths: replacing the scope filter with `[]` fails the out-of-scope test (and the hostile-hooks test, which relies on it); (2) fast-forward: replacing `if (remoteTask)` by `if (false)` fails the rewritten-history test; (3) token not in argv: adding the token as a `-c x.t=<token>` argument on network calls fails the token test (a cruder variant that put `--token=...` in argv also failed it, with many unrelated tests failing because git rejected the flag). I did not run this mutation check for every other refusal.
+
+### What the tests cannot prove
+Real GitHub (https, the Authorization header actually being accepted, branch protection, rate limits, redirects, KosherBot's permissions); a real separate gateway uid and the kernel keeping the runner out of `inbox_dir`; Linux git candidates; git versions other than 2.54; very large bundles and slow remotes (timeouts are untested); concurrency between two gateways on one inbox; that a hostile bundle cannot exploit a git bug (fsck and no checkout reduce, not remove, that risk); disk exhaustion from repeated bundles (the inbox is never pruned).
+
+### Hand items for Kevin
+- Create a throwaway GitHub repo, give KosherBot write, put the token in the credentials file by hand (`"github": { "token": "..." }`, mode 0600), set `github.remote_base` if not github.com.
+- Lock `test/gateway-push.test.js` in `.github/locked-paths.txt` and CODEOWNERS before merging.
+- Create `inbox/` (mode 0700, gateway user) on existing homes; decide `max_request_bytes` versus `push_max_bytes` (see the size finding).
+- Repeat the Linux VM proof with the token file and inbox dir; do one real push to the throwaway repo before merging; check `/usr/bin/git` is root-owned there.
+- Review the `self-model.json` change and the `tools.js` git decision above.
+
 ## 2026-11-29 (Gateway grant fixes, M1b-1b)
 - Task: fix interactive grant approval and two M1b-1 gaps (M1b-1b).
 - Branch: task/gateway-grant-fixes. Start sha: fef9127 (origin/main, merge of PR #34).

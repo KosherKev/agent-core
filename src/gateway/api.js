@@ -7,6 +7,7 @@ import { makeRedactor, redactDeep } from './credentials.js';
 import { OUTCOMES, DurabilityError, RunFileTooLarge } from './runs.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { grantHash } from './grants.js';
+import { createPusher, PushError } from './push.js';
 
 export const GATEWAY_VERSION = 'm1a.1';
 export const NOT_IMPLEMENTED = 'not implemented in M1a';
@@ -27,8 +28,9 @@ function pick(o, keys) { const out = {}; for (const k of keys) if (o && o[k] !==
  * `transport` is the injectable provider HTTP function (tests only; the default is the real client inside proxy.js).
  * handle(request) -> response; it never throws. Every response (ok or error) for a known run carries `budget`.
  */
-export function createGatewayApi({ config, store, runs, credentials, priceTable, now = Date.now, transport, log = () => {}, makeSink, access = 'kernel-permissions', layoutInfo = () => ({}), approvals, instanceId = randomBytes(16).toString('hex'), requestCacheMax = config.request_cache_max ?? 1024 }) {
+export function createGatewayApi({ config, store, runs, credentials, priceTable, now = Date.now, transport, log = () => {}, makeSink, access = 'kernel-permissions', layoutInfo = () => ({}), approvals, pusher, instanceId = randomBytes(16).toString('hex'), requestCacheMax = config.request_cache_max ?? 1024 }) {
   const redact = makeRedactor(credentials.secrets());
+  const git = pusher ?? createPusher({ config, credentials, redact, log, now });
   const open = new Map(); // run_id -> { meter, reservations: Map, inflight }
   // Bounded LRU of modelCall records, keyed run_id + request_id: { fp, done, settled }. In-flight entries are never evicted; a settled entry is evicted
   // only once its outcome is persisted, and a miss falls back to that persisted record, so eviction can never cause a second reservation or settlement.
@@ -121,7 +123,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       let model;
       if (p.provider !== undefined || p.model !== undefined) model = keyFor(p.provider, p.model);
       const meter = createMeter(p.grant, { now, priceTable, model, ledger: store.meterLedger(), runId: p.run_id, ...(makeSink ? { sink: makeSink(p.run_id) } : {}) });
-      const r = { meter, reservations: new Map(), inflight: 0 };
+      const r = { meter, reservations: new Map(), inflight: 0, grant: structuredClone(p.grant), pushing: false };
       open.set(p.run_id, r);
       try { await runs.start(p.run_id, { provider: p.provider, model: p.model }); } catch (e) { open.delete(p.run_id); try { meter.end('failed'); } catch { /* conservative: reservations stay counted */ } throw e instanceof DurabilityError ? new RequestError('request_start_not_durable', 'the run record could not be made durable on disk; the run was not opened (fail closed); use a new run_id to try again') : e; }
       return { result: { run_id: p.run_id }, run: r };
@@ -237,7 +239,21 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       if (!v) throw new RequestError('run_unknown', 'no such run');
       return { result: v, run: open.get(p.run_id) };
     },
-    async pushBranch() { throw new RequestError('not_implemented', NOT_IMPLEMENTED); },
+    async pushBranch(p) {
+      // Authorised by the grant bound to an OPEN run, never by who is calling (there is no caller identity). It spends no budget and is not a metered tool call.
+      const r = run(p.run_id);
+      if (r.pushing) throw new RequestError('busy', 'a push is already in progress on this run');
+      r.pushing = true; r.inflight += 1;
+      try {
+        const out = await git.push({ run_id: p.run_id, grant: r.grant, repo: p.repo, branch: p.branch, bundle_b64: p.bundle_b64 });
+        const rec = { ts: new Date(now()).toISOString(), run_id: p.run_id, repo: p.repo, branch: p.branch, head_sha: out.head_sha, base_sha: out.base_sha, changed_paths: out.changed_paths, bundle_sha256: out.bundle_sha256 };
+        try { git.record(p.run_id, rec); } catch { throw new RequestError('push_record_failed', `the branch was pushed (head ${out.head_sha}) but the gateway could not record it; do not rely on this push for a merge until the record is repaired`); }
+        return { result: { pushed: true, head_sha: out.head_sha, base_sha: out.base_sha, branch: p.branch, locked_paths_touched: out.locked_paths_touched }, run: r };
+      } catch (e) {
+        if (e instanceof PushError) throw new RequestError(e.code, e.message);
+        throw e;
+      } finally { r.pushing = false; r.inflight -= 1; }
+    },
     async requestMerge() { throw new RequestError('not_implemented', NOT_IMPLEMENTED); },
   };
 
