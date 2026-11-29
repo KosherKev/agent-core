@@ -4,6 +4,7 @@ import { loadGatewayPrices, checkPriceTable } from './prices.js';
 import { DEFAULT_PRICE_FILE } from '../grant/index.js';
 import { homeProblems, configFileProblems, socketDirProblems, socketProblems } from './layout.js';
 import { isGatewayCmdline } from './sys.js';
+import { MIN_GIT } from './push.js';
 
 const pass = (id, name, why) => ({ id, name, ok: true, why, fix: null });
 const fail = (id, name, why, fix) => ({ id, name, ok: false, why, fix });
@@ -21,7 +22,7 @@ function describedConfig(layout, home) {
   if (!l || typeof l !== 'object' || l.home !== home) return null;
   for (const k of ['socket_dir', 'socket_path', 'credentials_file', 'ledger_dir', 'runs_dir', 'pid_file']) if (!isStr(l[k])) return null;
   if (!isInt(l.gateway_uid) || !(isInt(l.runner_group) || isStr(l.runner_group))) return null;
-  return { home, ...(isStr(l.grants_dir) ? { grants_dir: l.grants_dir } : {}), socket_dir: l.socket_dir, socket_path: l.socket_path, credentials_file: l.credentials_file, ledger_dir: l.ledger_dir, runs_dir: l.runs_dir, pid_file: l.pid_file, runner_group: l.runner_group, runner_gid: isInt(l.runner_gid) ? l.runner_gid : null, identities: { gateway_uid: l.gateway_uid } };
+  return { home, ...(isStr(l.grants_dir) ? { grants_dir: l.grants_dir } : {}), ...(isStr(l.inbox_dir) ? { inbox_dir: l.inbox_dir } : {}), socket_dir: l.socket_dir, socket_path: l.socket_path, credentials_file: l.credentials_file, ledger_dir: l.ledger_dir, runs_dir: l.runs_dir, pid_file: l.pid_file, runner_group: l.runner_group, runner_gid: isInt(l.runner_gid) ? l.runner_gid : null, identities: { gateway_uid: l.gateway_uid } };
 }
 
 /**
@@ -159,6 +160,9 @@ export async function runDoctor({ home = agentHome(), probes, priceFile = DEFAUL
       ...socketDirProblems(probes.stat(cfg.socket_dir), cfg.socket_dir, gw, gid),
     ];
     if (probs.length) return fail('a', 'config valid, owners and modes', one(probs[0].why) + (probs.length > 1 ? ` (+${probs.length - 1} more)` : ''), probs[0].fix);
+    // pushBranch runs git as a subprocess: it must be there (and new enough to take the token through the environment)
+    let gv = null; try { gv = typeof probes.gitVersion === 'function' ? await probes.gitVersion() : null; } catch { gv = null; }
+    if (!Array.isArray(gv) || gv[0] < MIN_GIT[0] || (gv[0] === MIN_GIT[0] && gv[1] < MIN_GIT[1])) return fail('a', 'config valid, owners and modes', 'git is missing or older than 2.31 on this host (pushBranch cannot work)', 'install git 2.31 or newer and put it on the gateway user\'s PATH');
     return pass('a', 'config valid, owners and modes', described ? 'config.json was NOT read by doctor (unreadable here, expected); the layout is the gateway\'s own report, unverified by doctor; doctor checked AGENT_HOME and socket_dir only as far as this user can see them' : 'config valid; AGENT_HOME 700, config.json not group/other writable, socket_dir 750, all owned correctly');
   }, 'check ownership and modes of AGENT_HOME, config.json and socket_dir by hand (ls -ld)');
 
@@ -202,13 +206,15 @@ export async function runDoctor({ home = agentHome(), probes, priceFile = DEFAUL
       ['read config.json', () => probes.tryRead(cfgFile)],
       ['create a file in AGENT_HOME', () => probes.tryCreate(home)],
       ['create a file in socket_dir', () => probes.tryCreate(c.socket_dir)],
+      ...(typeof c.inbox_dir === 'string' ? [['read the inbox directory', () => probes.tryRead(c.inbox_dir)], ['list the inbox directory', () => probes.tryList(c.inbox_dir)]] : []),
       ...(typeof c.grants_dir === 'string' ? [['read the grants directory', () => probes.tryRead(c.grants_dir)], ['list the grants directory', () => probes.tryList(c.grants_dir)]] : []),
     ];
     const bad = [];
+    if (typeof c.inbox_dir !== 'string') bad.push('the gateway did not report inbox_dir, so it is too old to be checked (the inbox directory is not proven denied)');
     if (typeof c.grants_dir !== 'string') bad.push('the gateway did not report grants_dir, so it is too old to be checked (the grants directory is not proven denied)');
     for (const [what, run] of attempts) { const v = run(); if (v !== 'denied') bad.push(`${what} was ${v === 'allowed' ? 'ALLOWED' : `not proven denied (${v})`}`); }
     if (bad.length) return fail('d', 'boundary probes denied', one(bad.join('; ')), 'as the gateway user fix modes and owners so this user is refused: chmod 700 AGENT_HOME, chmod 600 credentials.json, chmod 750 socket_dir (group read and traverse only); remove this user from the gateway group');
-    return pass('d', 'boundary probes denied', `as uid ${me}: credential file, ledger, config.json, the grants directory and both directories refused every attempt`);
+    return pass('d', 'boundary probes denied', `as uid ${me}: credential file, ledger, config.json, the grants and inbox directories and both directories refused every attempt`);
   }, 'run the probes by hand as the runner user (cat the credential file, ls the ledger, touch a file in AGENT_HOME)');
 
   // (e) peer-uid probe if one is in use, otherwise kernel permissions only

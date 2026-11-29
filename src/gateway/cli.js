@@ -61,7 +61,7 @@ export async function startGateway({ home = agentHome(), getPeerUid, serverOpts 
   const runs = createRunStore(config.runs_dir, { now, maxBytes: config.run_file_max_bytes });
   const runnerGid = resolveGroup(config.runner_group);
   const access = getPeerUid ? 'kernel-permissions+peer-uid-probe' : 'kernel-permissions-only (no peer-uid probe configured)';
-  const layoutInfo = () => ({ config_version: config.config_version, home: config.home, socket_dir: config.socket_dir, socket_path: config.socket_path, credentials_file: config.credentials_file, ledger_dir: config.ledger_dir, runs_dir: config.runs_dir, pid_file: config.pid_file, grants_dir: config.grants_dir, gateway_uid: config.identities.gateway_uid, runner_group: config.runner_group, runner_gid: runnerGid });
+  const layoutInfo = () => ({ config_version: config.config_version, home: config.home, socket_dir: config.socket_dir, socket_path: config.socket_path, credentials_file: config.credentials_file, ledger_dir: config.ledger_dir, runs_dir: config.runs_dir, pid_file: config.pid_file, grants_dir: config.grants_dir, inbox_dir: config.inbox_dir, gateway_uid: config.identities.gateway_uid, runner_group: config.runner_group, runner_gid: runnerGid });
   const instanceId = randomBytes(16).toString('hex');
   const approvedCheck = createApprovedGrants(config.grants_dir).check;
   // A missing grants directory is a gateway setup problem, not an unapproved grant: the runner is told only that it is missing (no path); the log line has the path.
@@ -111,6 +111,7 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
         const up = pong !== null;
         io.out(`home:    ${home}\nconfig:  valid (version ${c.config_version})\ngateway: ${up ? `reachable, ${pong.version}, up ${pong.uptime_ms} ms` : 'NOT reachable'} (${c.socket_path})\naccess:  ${up ? pong.access : 'unknown (gateway not reachable)'}`);
         if (grantsDirMissing(c.grants_dir, deps.lstat)) io.out(`grants:  the approved-grants directory is MISSING (${c.grants_dir}); every openRun is refused until it exists. Create it as the gateway user: install -d -m 0700 ${c.grants_dir}`);
+        if (grantsDirMissing(c.inbox_dir, deps.lstat)) io.out(`inbox:   the pushBranch inbox directory is MISSING (${c.inbox_dir}); every pushBranch is refused until it exists. Create it as the gateway user: install -d -m 0700 ${c.inbox_dir}`);
         io.out(buildReport(c.ledger_dir).lines.join('\n'));
         return up ? EXIT.OK : EXIT.FAILED;
       }

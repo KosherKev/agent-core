@@ -8,6 +8,7 @@ import { realStat, findSymlinkComponent } from './layout.js';
 import { resolveGroup, resolveUser, processInfo } from './sys.js';
 import { readDiscovery } from './discovery.js';
 import { runToolAsync, ToolError } from './tools.js';
+import { detectGitVersion } from './push.js';
 
 /** What one attempt at touching a protected path came to: 'denied' (the kernel said no), 'missing', 'allowed', or 'error:<code>'. */
 const verdictOf = (e) => (e?.code === 'EACCES' || e?.code === 'EPERM' ? 'denied' : e?.code === 'ENOENT' || e?.code === 'ENOTDIR' ? 'missing' : `error:${e?.code ?? 'unknown'}`);
@@ -16,6 +17,8 @@ const verdictOf = (e) => (e?.code === 'EACCES' || e?.code === 'EPERM' ? 'denied'
 export function realProbes({ pingTimeoutMs = 5000 } = {}) {
   return {
     uid: () => (typeof process.getuid === 'function' ? process.getuid() : -1),
+    /** `git --version` as [major, minor], or null when the trusted git is missing or answers oddly. */
+    gitVersion: () => detectGitVersion(),
     readConfig: (home) => loadConfig(home),
     stat: realStat,
     /** Walk a path component by component with lstat: { ok, link } (link is the first symlink that is not an allowed system one, or null). */
