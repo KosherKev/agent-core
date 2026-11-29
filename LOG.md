@@ -1,5 +1,48 @@
 # LOG
 
+## 2026-11-29 (Gateway approved-grant check, M1b-1)
+- Task: gateway approved-grant check (M1b-1).
+- Branch: task/gateway-grant-approval. Start sha: ad7d8ef065931f3c8df2f1c57993abfab9b6a48b.
+- Pushed tip sha: see the task summary (a sha cannot be written into the commit that holds it).
+- Files changed: src/gateway/grants.js (new), src/gateway/{api,cli,config,doctor,init}.js, test/gateway-grants.test.js (new), test/gateway-helpers.js, test/gateway-round4.test.js, test/gateway-round5.test.js, test/gateway-round6.test.js, test/gateway-server.test.js, docs/gateway.md, self-model.json (see Deviations), LOG.md.
+- Locked paths: this change edits locked paths (src/gateway/, locked gateway tests) on purpose. The locked-paths guard WILL report them; that is expected. Kevin reviews and merges by hand.
+
+### What was done per item
+1. `src/gateway/grants.js`: `canonicalize` (sorted keys, throws on undefined, functions, symbols, bigint, non-finite numbers, non-plain objects, array holes, depth over 20), `grantHash` (sha256 hex of the UTF-8 canonical text), `createApprovedGrants(dir, { stat, readFile, getuid })` with `check(grant) -> { ok:true, hash } | { ok:false, reason }` (directory plain, owned by the gateway uid, no group/other bits; file regular, not a symlink, owned, `mode & 0o077 === 0`, at most 64 KiB; content parses and re-canonicalizes to the file name and the grant's hash; any error is `ok:false`), `approveGrant` (temp file exclusive create 0600, fsync, rename, fsync directory; identical re-approval is a no-op), `listApproved`, `revokeGrant`, plus `preflightApprove` (expired, one-grant-per-task, unreadable-approval checks) which approve and the CLI share. The real `readFile` opens with `O_NOFOLLOW` and re-checks type and size on the open descriptor.
+2. config: optional `grants_dir` (default `grants`, inside AGENT_HOME, not AGENT_HOME) in `TOP_KEYS`, `validateConfig`, `defaultConfig`; `config_version` stays 1; old configs stay valid. `runInit` creates the directory 0700.
+3. api.js: `createGatewayApi` takes `approvals`. After `validateGrant` and before `keyFor`/`createMeter`, `openRun` calls it; not ok, a throw, or a missing function throws `grant_not_approved` ("grant is not approved on this gateway; refusing (hash <12 hex>)"). The refusal reason is written to the log. `grants_dir` added to `layoutInfo`. Nothing else in `openRun` changed.
+4. cli.js: `startGateway` wires `createApprovedGrants(config.grants_dir).check`. `agent grant approve|list|revoke` as specified, refused with EXIT.FAILED unless the process uid equals `identities.gateway_uid`; USAGE updated. Revoke says it blocks new runs only.
+5. doctor: done, not skipped. `describedConfig` takes an optional `grants_dir` from the gateway's ping layout, and check (d) now also tries to read and list the grants directory; both must be `denied`. A gateway that does not report `grants_dir` (an older one) gets no grants probe; that gateway also refuses every `openRun`.
+6. Tests: `test/gateway-grants.test.js` (33 tests: canonicalize, fixed hash vectors, every `check` failure with injected stat, approve/list/revoke on a real temp dir, one grant per task, expired, config, init, api refusals including nothing opened, missing `approvals`, expiry still enforced at reserve, CLI paths, doctor (d), import hygiene). `approveAll` is in `test/gateway-helpers.js` and injected by `makeApi` and the round 4, 5 and 6 test builders. `tempHome` creates `grants/` at 0700. The end-to-end test in `test/gateway-server.test.js` now checks the refusal, approves the grant for real, then opens the run.
+7. docs/gateway.md: new section "Approved grants (M1b-1)", config key, `openRun`, `ping` layout and CLI line. It states plainly that this is NOT yet proven on Linux and the VM proof must be repeated.
+
+### Unlocked imports under src/gateway/
+One: `src/self-model.js` (imported by `src/gateway/probes.js` for `REPO_ROOT`). Everything else imported from outside src/gateway is locked (`src/grant/`, `src/ledger/`, `src/validators.js`). `src/gateway/grants.js` imports `node:` modules only (crypto, fs, path), enforced by a test. I did not check what `src/self-model.js` itself imports beyond a `./validators.js` import.
+
+### Doctor change
+Item 5 above. Existing doctor tests are unchanged and pass.
+
+### Deviations and decisions (read these)
+- `self-model.json` changed (regenerated with `npm run build`): it lists every module and a new file changes it, so `npm run check:self-model` fails without it. The spec's allowed diff list does not name it; `git diff --stat ad7d8ef` therefore also shows `self-model.json`. The file is generated and not locked.
+- On a terminal `agent grant approve` always asks; `--yes` is not accepted as a substitute there. I read Kevin's decision ("interactive y, or --yes when there is no terminal") literally. Say so if `--yes` should skip the question on a terminal too.
+- `agent grant revoke` accepts the full hash or a unique prefix of at least 8 hex (an addition, so the 12-hex prefix `list` prints can be used). Ambiguous prefixes are refused.
+- An approval file that cannot be read blocks new approvals until it is revoked, because it could hide a second grant for the same task. `list` shows such files as UNREADABLE.
+- Existing homes have no `grants/` directory: `check` fails closed (every `openRun` refused) until it is created at 0700 as the gateway user. `agent init` never touches an existing home beyond creating missing directories, so it does create it there; the doc says so.
+- A worktree `node_modules` symlink to another checkout's install was used for tests; it is not committed.
+
+### Tests and counts
+- `npm test` on Node 22.23.5: 820 tests, 820 pass, 0 fail. On Node 24.22.3: 820 tests, 820 pass, 0 fail, 0 skipped (baseline before this change: 787). `npm run check:self-model`: up to date on both.
+- `grep` for `/home/` and `/Users/` in the new files: no hits. No network module, no `listen(`.
+
+### What the tests cannot prove
+That a separate gateway uid on a real machine, with the runner in `agent-runner`, is really kept out of `grants_dir` by the kernel (doctor's probe is exercised with fakes only); that the real `O_NOFOLLOW` read refuses a symlink swapped in during a race; behaviour on macOS or Linux filesystems with unusual modes or ACLs; that `agent grant approve` works from a real terminal (the prompt is injected in tests); that fsync is durable (same caveat as the rest of the gateway). A grant approved here is only as trustworthy as Kevin reading the summary.
+
+### Hand items for Kevin
+- Add `test/gateway-grants.test.js` to `.github/locked-paths.txt` and CODEOWNERS before merging.
+- Repeat the Linux VM proof for the new directory and command (doctor with the grants probe, `agent grant approve|list|revoke` as the gateway user, an unapproved grant refused).
+- Decide the `--yes` on a terminal question above.
+- Review the `self-model.json` change.
+
 ## 2026-11-27 (Gateway docs: record the VM proof and the new socket_dir default)
 - Task: gateway docs, record the VM proof and the new socket_dir default (docs only).
 - Branch: task/gateway-docs-vm-proof. Start sha: b427b392885b624c91af1122c9647ccd7e13b579 (origin/main has since moved to 808042a; I kept the start sha the spec named).

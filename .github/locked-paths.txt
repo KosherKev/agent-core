@@ -37,3 +37,4 @@ package.json
 package-lock.json
 scripts/
 src/validators.js
+test/gateway-grants.test.js

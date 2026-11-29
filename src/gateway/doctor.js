@@ -21,7 +21,7 @@ function describedConfig(layout, home) {
   if (!l || typeof l !== 'object' || l.home !== home) return null;
   for (const k of ['socket_dir', 'socket_path', 'credentials_file', 'ledger_dir', 'runs_dir', 'pid_file']) if (!isStr(l[k])) return null;
   if (!isInt(l.gateway_uid) || !(isInt(l.runner_group) || isStr(l.runner_group))) return null;
-  return { home, socket_dir: l.socket_dir, socket_path: l.socket_path, credentials_file: l.credentials_file, ledger_dir: l.ledger_dir, runs_dir: l.runs_dir, pid_file: l.pid_file, runner_group: l.runner_group, runner_gid: isInt(l.runner_gid) ? l.runner_gid : null, identities: { gateway_uid: l.gateway_uid } };
+  return { home, ...(isStr(l.grants_dir) ? { grants_dir: l.grants_dir } : {}), socket_dir: l.socket_dir, socket_path: l.socket_path, credentials_file: l.credentials_file, ledger_dir: l.ledger_dir, runs_dir: l.runs_dir, pid_file: l.pid_file, runner_group: l.runner_group, runner_gid: isInt(l.runner_gid) ? l.runner_gid : null, identities: { gateway_uid: l.gateway_uid } };
 }
 
 /**
@@ -202,11 +202,12 @@ export async function runDoctor({ home = agentHome(), probes, priceFile = DEFAUL
       ['read config.json', () => probes.tryRead(cfgFile)],
       ['create a file in AGENT_HOME', () => probes.tryCreate(home)],
       ['create a file in socket_dir', () => probes.tryCreate(c.socket_dir)],
+      ...(typeof c.grants_dir === 'string' ? [['read the grants directory', () => probes.tryRead(c.grants_dir)], ['list the grants directory', () => probes.tryList(c.grants_dir)]] : []),
     ];
     const bad = [];
     for (const [what, run] of attempts) { const v = run(); if (v !== 'denied') bad.push(`${what} was ${v === 'allowed' ? 'ALLOWED' : `not proven denied (${v})`}`); }
     if (bad.length) return fail('d', 'boundary probes denied', one(bad.join('; ')), 'as the gateway user fix modes and owners so this user is refused: chmod 700 AGENT_HOME, chmod 600 credentials.json, chmod 750 socket_dir (group read and traverse only); remove this user from the gateway group');
-    return pass('d', 'boundary probes denied', `as uid ${me}: credential file, ledger, config.json and both directories refused every attempt`);
+    return pass('d', 'boundary probes denied', `as uid ${me}: credential file, ledger, config.json, the grants directory and both directories refused every attempt`);
   }, 'run the probes by hand as the runner user (cat the credential file, ls the ledger, touch a file in AGENT_HOME)');
 
   // (e) peer-uid probe if one is in use, otherwise kernel permissions only

@@ -9,6 +9,7 @@ import { createGatewayServer, peerAllowed, unknownPeerUid, MAX_LINE } from '../s
 import { createLayoutChecker, MODES } from '../src/gateway/layout.js';
 import { request } from '../src/gateway/client.js';
 import { startGateway } from '../src/gateway/cli.js';
+import { approveGrant } from '../src/gateway/grants.js';
 
 let ridN = 0; const rid = () => `req-${++ridN}`;
 
@@ -174,7 +175,11 @@ test('end to end over the socket: openRun, modelCall to the mock, endRun; the ru
   const { gw, config } = await startGateway({ home: t.home });
   try {
     const sock = config.socket_path;
-    assert.equal((await request(sock, 'openRun', { run_id: 'w1', grant: makeGrant() })).ok, true);
+    const grant = makeGrant();
+    const refused = await request(sock, 'openRun', { run_id: 'w0', grant });
+    assert.equal(refused.ok, false); assert.equal(refused.error.code, 'grant_not_approved'); // nothing is approved yet
+    approveGrant({ dir: config.grants_dir, grant });
+    assert.equal((await request(sock, 'openRun', { run_id: 'w1', grant })).ok, true);
     const r = await request(sock, 'modelCall', { request_id: rid(), run_id: 'w1', provider: 'mockprov', model: FREE_MODEL, messages: [{ role: 'user', content: 'hi' }] });
     assert.equal(r.result.message.content, 'over the wire');
     assert.ok(r.budget.remaining_micro > 0);

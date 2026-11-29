@@ -88,6 +88,10 @@
       "path": "src/gateway/doctor.js"
     },
     {
+      "name": "gateway/grants",
+      "path": "src/gateway/grants.js"
+    },
+    {
       "name": "gateway/init",
       "path": "src/gateway/init.js"
     },
