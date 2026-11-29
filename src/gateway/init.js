@@ -13,7 +13,7 @@ export function runInit({ home = agentHome(), uid = typeof process.getuid === 'f
   const raw = defaultConfig({ gatewayUid: gatewayUid ?? uid, runnerUid: uid, ...(socketDir ? { socketDir } : {}), ...(runnerGroup !== undefined ? { runnerGroup } : {}) });
   const v = validateConfig(raw, home);
   if (!v.valid) throw new Error(`default config is invalid: ${v.errors[0]}`);
-  dir(v.config.ledger_dir); dir(v.config.runs_dir); dir(v.config.grants_dir); // socket_dir is created by the gateway at startup (or by hand, see docs/gateway.md): init changes nothing outside AGENT_HOME
+  dir(v.config.ledger_dir); dir(v.config.runs_dir); dir(v.config.grants_dir); dir(v.config.inbox_dir); // socket_dir is created by the gateway at startup (or by hand, see docs/gateway.md): init changes nothing outside AGENT_HOME
   const file = configPath(home);
   if (existsSync(file)) kept.push(file); else { writeFileSync(file, JSON.stringify(raw, null, 2) + '\n', { mode: 0o600, flag: 'wx' }); made.push(file); }
   return { made, kept };
