@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, existsSync, writeFileSync, chmodSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { tempHome, makeGrant, chatOk, FREE_MODEL } from './gateway-helpers.js';
+import { tempHome, makeGrant, chatOk, FREE_MODEL, approveAll } from './gateway-helpers.js';
 import { createFileLedgerStore } from '../src/gateway/store.js';
 import { createRunStore } from '../src/gateway/runs.js';
 import { loadCredentials, makeRedactor } from '../src/gateway/credentials.js';
@@ -35,7 +35,7 @@ function build(t, { failAt } = {}) {
   const store = { ...plain, meterLedger: () => ({ openRun: (grant, runId) => { const h = plain.meterLedger().openRun(grant, runId); return { ...h, reserve: (...a) => { events.push('reserve'); return h.reserve(...a); } }; } }) };
   const runs = createRunStore(t.config.runs_dir, { fileSync });
   const transport = async () => { events.push('provider'); return new Response(JSON.stringify(chatOk('ok').body), { status: 200, headers: { 'content-type': 'application/json' } }); };
-  const api = createGatewayApi({ config: t.config, store, runs, credentials, priceTable: loadPriceTable().table, transport, makeSink: (id) => createSpendSink(join(t.config.runs_dir, `${id}.spend.jsonl`), redact) });
+  const api = createGatewayApi({ config: t.config, store, runs, credentials, priceTable: loadPriceTable().table, approvals: approveAll, transport, makeSink: (id) => createSpendSink(join(t.config.runs_dir, `${id}.spend.jsonl`), redact) });
   return { api, runs, events };
 }
 

@@ -6,6 +6,7 @@ import { callProvider, ProxyError } from './proxy.js';
 import { makeRedactor, redactDeep } from './credentials.js';
 import { OUTCOMES, DurabilityError, RunFileTooLarge } from './runs.js';
 import { createHash, randomBytes } from 'node:crypto';
+import { grantHash } from './grants.js';
 
 export const GATEWAY_VERSION = 'm1a.1';
 export const NOT_IMPLEMENTED = 'not implemented in M1a';
@@ -21,11 +22,12 @@ function pick(o, keys) { const out = {}; for (const k of keys) if (o && o[k] !==
 
 /**
  * The gateway's request handler. It owns the meter per open run, the ledger store, the run records and the credentials.
- * deps: { config, store, runs, credentials, priceTable, now, transport, log, makeSink(runId), access, layoutInfo }
+ * deps: { config, store, runs, credentials, priceTable, now, transport, log, makeSink(runId), access, layoutInfo, approvals }
+ * `approvals` is `grant -> { ok, reason?, hash? }`: the gateway-side list of approved grants. When it is absent, every openRun is refused (fail closed).
  * `transport` is the injectable provider HTTP function (tests only; the default is the real client inside proxy.js).
  * handle(request) -> response; it never throws. Every response (ok or error) for a known run carries `budget`.
  */
-export function createGatewayApi({ config, store, runs, credentials, priceTable, now = Date.now, transport, log = () => {}, makeSink, access = 'kernel-permissions', layoutInfo = () => ({}), instanceId = randomBytes(16).toString('hex'), requestCacheMax = config.request_cache_max ?? 1024 }) {
+export function createGatewayApi({ config, store, runs, credentials, priceTable, now = Date.now, transport, log = () => {}, makeSink, access = 'kernel-permissions', layoutInfo = () => ({}), approvals, instanceId = randomBytes(16).toString('hex'), requestCacheMax = config.request_cache_max ?? 1024 }) {
   const redact = makeRedactor(credentials.secrets());
   const open = new Map(); // run_id -> { meter, reservations: Map, inflight }
   // Bounded LRU of modelCall records, keyed run_id + request_id: { fp, done, settled }. In-flight entries are never evicted; a settled entry is evicted
@@ -107,6 +109,14 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       if (open.has(p.run_id) || runs.exists(p.run_id)) throw new RequestError('run_exists', 'run id already used; refusing');
       const g = validateGrant(p.grant);
       if (!g.valid) throw new RequestError('invalid_grant', `grant is invalid: ${g.errors.join('; ').slice(0, 200)}`);
+      let verdict = { ok: false, reason: 'no approved-grants list is configured' };
+      if (typeof approvals === 'function') { try { verdict = approvals(p.grant); } catch { verdict = { ok: false, reason: 'the approval check failed' }; } }
+      if (verdict?.ok !== true) {
+        let h = '';
+        try { h = grantHash(p.grant).slice(0, 12); } catch { h = 'unknown'; }
+        log(`openRun refused: grant not approved (${String(verdict?.reason ?? 'no reason').slice(0, 200)})`);
+        throw new RequestError('grant_not_approved', `grant is not approved on this gateway; refusing (hash ${h})`);
+      }
       let model;
       if (p.provider !== undefined || p.model !== undefined) model = keyFor(p.provider, p.model);
       const meter = createMeter(p.grant, { now, priceTable, model, ledger: store.meterLedger(), runId: p.run_id, ...(makeSink ? { sink: makeSink(p.run_id) } : {}) });

@@ -13,6 +13,9 @@ import { startMock, FAKE_KEY, makeGrant } from './builder-mock.js';
 
 export { startMock, FAKE_KEY, makeGrant };
 
+/** TEST ONLY: an `approvals` function that approves every grant. It must never be used outside tests. */
+export const approveAll = (grant) => ({ ok: true, hash: 'test-only' });
+
 /** A fresh temp AGENT_HOME with a valid config pointing provider "mockprov" at `baseUrl`, and a 0600 credential file. */
 export function tempHome({ baseUrl = 'http://127.0.0.1:9/v1', allowed, withCredentials = true, limits = {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'gw-home-'));
@@ -25,6 +28,8 @@ export function tempHome({ baseUrl = 'http://127.0.0.1:9/v1', allowed, withCrede
   writeFileSync(join(home, 'config.json'), JSON.stringify(raw), { mode: 0o600 });
   if (withCredentials) writeFileSync(join(home, 'credentials.json'), JSON.stringify({ providers: { mockprov: FAKE_KEY } }), { mode: 0o600 });
   mkdirSync(join(home, 'runs'), { recursive: true, mode: 0o700 });
+  mkdirSync(join(home, 'grants'), { recursive: true, mode: 0o700 }); // the approved-grants directory (grants_dir default)
+  chmodSync(join(home, 'grants'), 0o700);
   return { home, raw, socketDir, config: loadConfig(home).config };
 }
 
@@ -35,7 +40,7 @@ export function makeApi({ home, config, priceTable, fetchFn, now, logs = [] } = 
   const table = priceTable ?? loadPriceTable().table;
   const store = createFileLedgerStore(config.ledger_dir, now ? { now } : {});
   const runs = createRunStore(config.runs_dir, now ? { now } : {});
-  const api = createGatewayApi({ config, store, runs, credentials, priceTable: table, transport: fetchFn, now, log: (l) => logs.push(l), makeSink: (id) => createSpendSink(join(config.runs_dir, `${id}.spend.jsonl`), redact) });
+  const api = createGatewayApi({ config, store, runs, credentials, priceTable: table, approvals: approveAll, transport: fetchFn, now, log: (l) => logs.push(l), makeSink: (id) => createSpendSink(join(config.runs_dir, `${id}.spend.jsonl`), redact) });
   return { api, store, runs, credentials, logs };
 }
 
