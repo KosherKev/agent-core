@@ -210,14 +210,14 @@ test('journalAppend validates against the unchanged journal schema and refuses b
   } finally { await s.close(); }
 });
 
-test('pushBranch and requestMerge return a structured not-implemented refusal', async () => {
+test('requestMerge returns a structured not-implemented refusal; pushBranch is implemented and refuses a run that is not open', async () => {
   const s = await setup();
   try {
-    for (const m of ['pushBranch', 'requestMerge']) {
-      const r = await call(s.api, m, { anything: 1 });
-      assert.deepEqual(r.error, { code: 'not_implemented', message: 'not implemented in M1a' });
-      assert.equal(r.ok, false);
-    }
+    const r = await call(s.api, 'requestMerge', { anything: 1 });
+    assert.deepEqual(r.error, { code: 'not_implemented', message: 'not implemented in M1a' });
+    assert.equal(r.ok, false);
+    const p = await call(s.api, 'pushBranch', { run_id: 'nope', repo: 'o/r', branch: 'task/x', bundle_b64: 'AAAA' });
+    assert.equal(p.ok, false); assert.equal(p.error.code, 'run_not_open');
     assert.equal(METHODS.length, 11);
   } finally { await s.close(); }
 });
