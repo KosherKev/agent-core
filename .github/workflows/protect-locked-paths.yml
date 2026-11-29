@@ -20,7 +20,7 @@ jobs:
       # Credentials are kept (no persist-credentials: false) on purpose: the fetch of
       # refs/pull/N/head below may fail on private repos without them. The token is
       # contents: read only and no PR code executes, so keeping it is safe.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
