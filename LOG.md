@@ -1,5 +1,31 @@
 # LOG
 
+## 2026-11-29 (Gateway grant fixes, M1b-1b)
+- Task: fix interactive grant approval and two M1b-1 gaps (M1b-1b).
+- Branch: task/gateway-grant-fixes. Start sha: fef9127 (origin/main, merge of PR #34).
+- Pushed tip sha: see the task summary (a sha cannot be written into the commit that holds it).
+- Files changed: src/gateway/api.js, src/gateway/cli.js, src/gateway/doctor.js, test/gateway-doctor.test.js, test/gateway-grants.test.js, docs/gateway.md, LOG.md. `self-model.json` did not need changing. Locked paths are touched on purpose; the guard will say so.
+
+### What was done per item
+1. `ask()` in cli.js: it resolved `''` from the `close` handler because `rl.close()` emits `close` synchronously. It now resolves the answer first, then closes; `close` resolves `''` only if no answer arrived. A second defect was found while testing: at EOF an unterminated last line (`printf 'y'`) reaches readline's `line` event, not the question callback, so it also needed a `line` handler (guarded by the same flag). `ask` is now exported and takes optional `{ input, output }`; `main` passes `deps.askIo` to it.
+2. Tests in `test/gateway-grants.test.js`: the real `ask` with a PassThrough stream (`y\n`, `n\n`, empty line, `y` with no newline, EOF with nothing); the real `ask` in a child process on real piped stdin (the way the VM proof hit it); `agent grant approve` on a simulated terminal through the real `ask` (`y` approves; `n`, empty line, EOF and `yes` do not). The simulated terminal is a PassThrough passed as `deps.askIo`, with `deps.isTTY` true; a real pty was not used.
+3. Missing or non-directory `grants_dir`: `startGateway` wraps the approval check; when the check fails and the directory is missing (ENOENT, ENOTDIR, not a directory, or a symlink) it answers `{ ok:false, missing:true, log }`. `openRun` still throws `grant_not_approved`; the message gains ": the approved-grants directory is missing on the gateway" (no path); the gateway log gets one line with the path. `grants.js` is not touched. `agent status` prints a `grants:` line; `agent grant list|approve|revoke` refuse with a message naming the directory and how to create it. Other errors (for example EACCES) are not reported as "missing".
+4. Doctor (d): when the config used has no `grants_dir` (the gateway's ping layout did not report it), (d) now fails with "the gateway did not report grants_dir, so it is too old to be checked". The existing doctor test fixture's layout now includes `grants_dir` (one-line change in `test/gateway-doctor.test.js`).
+5. docs/gateway.md: the interactive-approval text says it was broken in M1b-1, fixed in M1b-1b, and still needs a VM re-run; the doctor bullet, the missing-directory behaviour and the "NOT yet proven" bullet are updated.
+
+### How the new test was shown to fail first
+Commit "Tests: real ask with piped stdin (red on the old body)" contains the tests plus only the export/injectable-streams change to `ask`, with the old buggy body. On it the three real-ask tests failed (33 pass, 3 fail). The next commit fixed the body; one test still failed (the unterminated last line), so the `line` handler was added in the same commit before it. The old behaviour was also reproduced from the shell: with the original body, piping `y` gave an empty answer. On the final branch `printf 'y\n' |` the real `ask` prints `[y]`. Note: the tests cannot import `ask` on current main (it was not exported), so "fails on main" was shown with the export-only commit, not with main itself.
+
+### Tests and counts
+- `npm test`: Node 22.23.5 827 tests, 827 pass, 0 fail, 0 skipped. Node 24.22.3 827/827, 0 skipped. Baseline before this change 820. `npm run check:self-model` up to date on both.
+
+### What the tests cannot prove
+That `y` works on a real terminal on the VM (a pty is not used; the real readline code runs on piped and PassThrough input); behaviour with Windows line endings or very slow typing; that the gateway user on a real machine sees the missing-directory message in a real log. The change only touches the gateway code and does not re-run the earlier VM proof.
+
+### Hand items for Kevin
+- `test/gateway-grants.test.js` is already locked; no new test file was added.
+- Repeat the VM check of interactive `y` (`agent grant approve` on a real terminal), the missing-`grants/` message, and doctor against a gateway that does not report `grants_dir`.
+
 ## 2026-11-29 (Gateway approved-grant check, M1b-1)
 - Task: gateway approved-grant check (M1b-1).
 - Branch: task/gateway-grant-approval. Start sha: ad7d8ef065931f3c8df2f1c57993abfab9b6a48b.

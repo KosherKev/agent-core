@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync, lstatSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { randomBytes } from 'node:crypto';
 import { agentHome, loadConfig } from './config.js';
@@ -36,6 +36,11 @@ export const USAGE = `usage: agent <command>
   grant revoke <hash>            (gateway user only) delete an approval; blocks NEW runs only, a run already open keeps running
   run, upgrade   not implemented in M1a (run is gated by doctor)`;
 
+/** True when `dir` does not exist or is not a directory (a symbolic link counts as not a directory). Other errors are not "missing". */
+export function grantsDirMissing(dir, lstat = lstatSync) {
+  try { const st = lstat(dir); return !st.isDirectory(); } catch (e) { return e?.code === 'ENOENT' || e?.code === 'ENOTDIR'; }
+}
+
 export const EXIT = Object.freeze({ OK: 0, FAILED: 1, NOT_IMPLEMENTED: 2, USAGE: 64 });
 
 /**
@@ -58,7 +63,13 @@ export async function startGateway({ home = agentHome(), getPeerUid, serverOpts 
   const access = getPeerUid ? 'kernel-permissions+peer-uid-probe' : 'kernel-permissions-only (no peer-uid probe configured)';
   const layoutInfo = () => ({ config_version: config.config_version, home: config.home, socket_dir: config.socket_dir, socket_path: config.socket_path, credentials_file: config.credentials_file, ledger_dir: config.ledger_dir, runs_dir: config.runs_dir, pid_file: config.pid_file, grants_dir: config.grants_dir, gateway_uid: config.identities.gateway_uid, runner_group: config.runner_group, runner_gid: runnerGid });
   const instanceId = randomBytes(16).toString('hex');
-  const approvals = createApprovedGrants(config.grants_dir).check;
+  const approvedCheck = createApprovedGrants(config.grants_dir).check;
+  // A missing grants directory is a gateway setup problem, not an unapproved grant: the runner is told only that it is missing (no path); the log line has the path.
+  const approvals = (grant) => {
+    const r = approvedCheck(grant);
+    if (r.ok || !grantsDirMissing(config.grants_dir)) return r;
+    return { ok: false, reason: 'the approved-grants directory is missing on the gateway', missing: true, log: `openRun refused: the approved-grants directory is missing or not a directory: ${config.grants_dir} (create it as the gateway user, mode 0700)` };
+  };
   const api = createGatewayApi({ config, store, runs, credentials, priceTable: table, now, transport, access, layoutInfo, approvals, instanceId, log: (l) => log(redact(l)), makeSink: (runId) => createSpendSink(join(config.runs_dir, `${runId.replace(/:/g, '_')}.spend.jsonl`), redact) });
   const gw = createGatewayServer({ api, config, getPeerUid, log: (l) => log(redact(l)), ...serverOpts });
   await gw.start();
@@ -99,6 +110,7 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
         try { const r = await (deps.ping ?? ((sp) => request(sp, 'ping', {}, { timeoutMs: 3000 })))(c.socket_path); pong = r?.ok === true ? r.result : null; } catch { pong = null; }
         const up = pong !== null;
         io.out(`home:    ${home}\nconfig:  valid (version ${c.config_version})\ngateway: ${up ? `reachable, ${pong.version}, up ${pong.uptime_ms} ms` : 'NOT reachable'} (${c.socket_path})\naccess:  ${up ? pong.access : 'unknown (gateway not reachable)'}`);
+        if (grantsDirMissing(c.grants_dir, deps.lstat)) io.out(`grants:  the approved-grants directory is MISSING (${c.grants_dir}); every openRun is refused until it exists. Create it as the gateway user: install -d -m 0700 ${c.grants_dir}`);
         io.out(buildReport(c.ledger_dir).lines.join('\n'));
         return up ? EXIT.OK : EXIT.FAILED;
       }
@@ -145,10 +157,14 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
   }
 }
 
-const ask = (question) => new Promise((resolve) => {
-  const rl = createInterface({ input: process.stdin, output: process.stderr });
-  rl.question(question, (a) => { rl.close(); resolve(a); });
-  rl.on('close', () => resolve(''));
+export const ask = (question, { input = process.stdin, output = process.stderr } = {}) => new Promise((resolve) => {
+  const rl = createInterface({ input, output });
+  let answered = false;
+  // rl.close() emits 'close' synchronously, so the answer is resolved BEFORE closing; 'close' alone (EOF with no answer) resolves ''.
+  rl.on('close', () => { if (!answered) { answered = true; resolve(''); } });
+  // At EOF an unterminated last line ("y" with no newline) is delivered as a 'line' event, not to the question callback.
+  rl.on('line', (l) => { if (!answered) { answered = true; resolve(l); rl.close(); } });
+  rl.question(question, (a) => { if (!answered) { answered = true; resolve(a); rl.close(); } });
 });
 
 /**
@@ -165,6 +181,7 @@ async function grantCommand(args, { home, io, deps }) {
   const uid = (deps.getuid ?? (() => (typeof process.getuid === 'function' ? process.getuid() : -1)))();
   if (uid !== config.identities.gateway_uid) return fail(`only the gateway user (uid ${config.identities.gateway_uid}) may approve, list or revoke grants; this process runs as uid ${uid}`);
   const dir = config.grants_dir;
+  if (grantsDirMissing(dir, deps.lstat)) return fail(`the approved-grants directory is missing (${dir}); create it as the gateway user (install -d -m 0700 ${dir}) or run agent init`);
   const gd = deps.grantsDeps ?? {};
   const now = (deps.now ?? Date.now)();
   if (sub === 'list') {
@@ -210,7 +227,7 @@ async function grantCommand(args, { home, io, deps }) {
   const tty = deps.isTTY ?? Boolean(process.stdin.isTTY);
   if (tty) {
     // On a terminal the answer is always asked for: --yes is for when there is no terminal.
-    const answer = String(await (deps.ask ?? ask)('approve? (y/N) ')).trim().toLowerCase();
+    const answer = String(await (deps.ask ?? ((q) => ask(q, deps.askIo)))('approve? (y/N) ')).trim().toLowerCase();
     if (answer !== 'y') return fail('not approved (answer was not "y")');
   } else if (!yes) return fail('there is no terminal to ask on; run it again with --yes to approve');
   const r = approveGrant({ dir, grant, now }, gd);

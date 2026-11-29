@@ -4,7 +4,11 @@ import { mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFil
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalize, grantHash, createApprovedGrants, approveGrant, listApproved, revokeGrant, preflightApprove } from '../src/gateway/grants.js';
-import { main, EXIT, USAGE } from '../src/gateway/cli.js';
+import { main, EXIT, USAGE, ask, startGateway, grantsDirMissing } from '../src/gateway/cli.js';
+import { request } from '../src/gateway/client.js';
+import { rmdirSync } from 'node:fs';
+import { PassThrough } from 'node:stream';
+import { spawnSync } from 'node:child_process';
 import { runDoctor } from '../src/gateway/doctor.js';
 import { createGatewayApi } from '../src/gateway/api.js';
 import { loadConfig, validateConfig, defaultConfig } from '../src/gateway/config.js';
@@ -428,4 +432,88 @@ test('every module under src/gateway/ imports only src/gateway, src/grant, src/l
     const src = readFileSync(new URL(f, dir), 'utf8');
     for (const m of src.matchAll(/from '(\.[^']+)'/g)) assert.ok(/^\.\/[a-z-]+\.js$|^\.\.\/(grant|ledger)\/index\.js$|^\.\.\/validators\.js$|^\.\.\/self-model\.js$/.test(m[1]), `${f}: ${m[1]}`);
   }
+});
+
+// ---------- the REAL ask (no injection) ----------
+const askWith = (text) => { const input = new PassThrough(); const output = new PassThrough(); const p = ask('approve? (y/N) ', { input, output }); if (text !== null) input.write(text); input.end(); return p; };
+
+test('real ask: returns what was typed for "y\\n", "n\\n", an empty line and EOF without a newline', async () => {
+  assert.equal(await askWith('y\n'), 'y');
+  assert.equal(await askWith('n\n'), 'n');
+  assert.equal(await askWith('\n'), '');
+  assert.equal(await askWith('y'), 'y'); // EOF without a newline still delivers the answer
+  assert.equal(await askWith(null), ''); // EOF with nothing typed is an empty answer, and the promise settles
+});
+
+test('real ask over a real piped stdin of a child process (the way the VM proof hit the defect)', () => {
+  const code = `import { ask } from ${JSON.stringify(new URL('../src/gateway/cli.js', import.meta.url).href)}; const a = await ask('q? '); process.stdout.write('[' + a + ']');`;
+  for (const [input, want] of [['y\n', '[y]'], ['n\n', '[n]'], ['', '[]'], ['y', '[y]']]) {
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { input, encoding: 'utf8' });
+    assert.equal(r.stdout, want, JSON.stringify(input));
+  }
+});
+
+test('agent grant approve on a simulated terminal goes through the real ask: "y" approves, "n" and EOF do not', async () => {
+  const run = async (typed) => {
+    const t = tempHome(); const grant = g(); const f = grantFile(grant);
+    const input = new PassThrough(); const output = new PassThrough();
+    if (typed !== null) input.write(typed); input.end();
+    const r = await cli(t, ['grant', 'approve', f, '--yes'], { isTTY: true, askIo: { input, output } });
+    return { r, approved: createApprovedGrants(t.config.grants_dir).check(grant).ok, prompt: output.read()?.toString() ?? '' };
+  };
+  const yes = await run('y\n');
+  assert.equal(yes.r.code, EXIT.OK, yes.r.err); assert.equal(yes.approved, true); assert.match(yes.prompt, /approve\? \(y\/N\)/);
+  for (const typed of ['n\n', '\n', null, 'yes\n']) { const x = await run(typed); assert.equal(x.r.code, EXIT.FAILED, String(typed)); assert.equal(x.approved, false); }
+});
+
+// ---------- a missing grants directory ----------
+test('grantsDirMissing: missing, a file and a symlink count as missing; a directory does not; other errors do not', () => {
+  const d = grantsDir();
+  assert.equal(grantsDirMissing(d), false);
+  assert.equal(grantsDirMissing(join(d, 'nope')), true);
+  const f = join(d, 'f'); writeFileSync(f, 'x'); assert.equal(grantsDirMissing(f), true);
+  const l = join(tmp(), 'l'); symlinkSync(d, l); assert.equal(grantsDirMissing(l), true);
+  assert.equal(grantsDirMissing('/x', () => { const e = new Error('x'); e.code = 'EACCES'; throw e; }), false);
+});
+
+test('a missing grants directory: openRun still says grant_not_approved, names the setup problem without a path, and the gateway logs the path once', async () => {
+  const t = tempHome(); rmdirSync(t.config.grants_dir);
+  const logs = [];
+  const { gw, config } = await startGateway({ home: t.home, log: (l) => logs.push(l) });
+  try {
+    const r = await request(config.socket_path, 'openRun', { run_id: 'm1', grant: g() });
+    assert.equal(r.ok, false); assert.equal(r.error.code, 'grant_not_approved');
+    assert.match(r.error.message, /the approved-grants directory is missing on the gateway/);
+    assert.ok(!r.error.message.includes(t.home) && !r.error.message.includes('grants'.concat('/')), r.error.message); // no path for the runner
+    const refusals = logs.filter((l) => l.includes('approved-grants directory is missing'));
+    assert.equal(refusals.length, 1); assert.ok(refusals[0].includes(config.grants_dir));
+    assert.deepEqual(readdirSync(t.config.runs_dir), []);
+    // a present directory with an unapproved grant keeps the plain message
+    mkdirSync(config.grants_dir, { mode: 0o700 }); chmodSync(config.grants_dir, 0o700);
+    const plain = await request(config.socket_path, 'openRun', { run_id: 'm2', grant: g() });
+    assert.equal(plain.error.code, 'grant_not_approved'); assert.ok(!/missing/.test(plain.error.message));
+  } finally { await gw.stop(); }
+});
+
+test('agent status and agent grant list/approve/revoke say plainly that the grants directory is missing', async () => {
+  const t = tempHome(); rmdirSync(t.config.grants_dir);
+  const st = await cli(t, ['status'], { ping: async () => ({ ok: true, result: { version: 'x', uptime_ms: 1, access: 'a' } }) });
+  assert.match(st.out, /approved-grants directory is MISSING/); assert.ok(st.out.includes(t.config.grants_dir));
+  for (const argv of [['grant', 'list'], ['grant', 'approve', grantFile(g()), '--yes'], ['grant', 'revoke', 'a'.repeat(12)]]) {
+    const r = await cli(t, argv);
+    assert.equal(r.code, EXIT.FAILED); assert.match(r.err, /approved-grants directory is missing/);
+  }
+  const ok = tempHome();
+  assert.doesNotMatch((await cli(ok, ['status'], { ping: async () => ({ ok: true, result: { version: 'x', uptime_ms: 1, access: 'a' } }) })).out, /MISSING/);
+});
+
+test('doctor check (d) FAILS when the gateway layout does not report grants_dir (too old to be checked), instead of skipping', async () => {
+  const t = tempHome(); const GW = 1001; const RUNNER = 2002;
+  const cfg = { ...t.config, identities: { gateway_uid: GW, runner_uid: RUNNER } };
+  const { grants_dir, ...noGrants } = cfg;
+  const probes = { uid: () => RUNNER, readConfig: () => ({ valid: true, errors: [], config: noGrants }), stat: () => ({ ok: true, type: 'dir', mode: 0o700, uid: GW, gid: 5 }), symlinkComponent: () => ({ ok: true, link: null }), resolveGroup: (x) => x, resolveUser: () => GW, tryRead: () => 'denied', tryList: () => 'denied', tryCreate: () => 'denied' };
+  const r = await runDoctor({ home: t.home, probes, only: ['d'] });
+  assert.equal(r.checks[0].ok, false); assert.match(r.checks[0].why, /too old to be checked/);
+  const withIt = await runDoctor({ home: t.home, probes: { ...probes, readConfig: () => ({ valid: true, errors: [], config: cfg }) }, only: ['d'] });
+  assert.equal(withIt.checks[0].ok, true, withIt.checks[0].why);
 });

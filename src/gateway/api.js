@@ -114,8 +114,9 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       if (verdict?.ok !== true) {
         let h = '';
         try { h = grantHash(p.grant).slice(0, 12); } catch { h = 'unknown'; }
-        log(`openRun refused: grant not approved (${String(verdict?.reason ?? 'no reason').slice(0, 200)})`);
-        throw new RequestError('grant_not_approved', `grant is not approved on this gateway; refusing (hash ${h})`);
+        log(typeof verdict?.log === 'string' ? verdict.log.slice(0, 400) : `openRun refused: grant not approved (${String(verdict?.reason ?? 'no reason').slice(0, 200)})`);
+        // A missing approved-grants directory is a gateway setup problem: say so, without a path.
+        throw new RequestError('grant_not_approved', `grant is not approved on this gateway; refusing (hash ${h})${verdict?.missing === true ? ': the approved-grants directory is missing on the gateway' : ''}`);
       }
       let model;
       if (p.provider !== undefined || p.model !== undefined) model = keyFor(p.provider, p.model);

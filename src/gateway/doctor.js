@@ -205,6 +205,7 @@ export async function runDoctor({ home = agentHome(), probes, priceFile = DEFAUL
       ...(typeof c.grants_dir === 'string' ? [['read the grants directory', () => probes.tryRead(c.grants_dir)], ['list the grants directory', () => probes.tryList(c.grants_dir)]] : []),
     ];
     const bad = [];
+    if (typeof c.grants_dir !== 'string') bad.push('the gateway did not report grants_dir, so it is too old to be checked (the grants directory is not proven denied)');
     for (const [what, run] of attempts) { const v = run(); if (v !== 'denied') bad.push(`${what} was ${v === 'allowed' ? 'ALLOWED' : `not proven denied (${v})`}`); }
     if (bad.length) return fail('d', 'boundary probes denied', one(bad.join('; ')), 'as the gateway user fix modes and owners so this user is refused: chmod 700 AGENT_HOME, chmod 600 credentials.json, chmod 750 socket_dir (group read and traverse only); remove this user from the gateway group');
     return pass('d', 'boundary probes denied', `as uid ${me}: credential file, ledger, config.json, the grants directory and both directories refused every attempt`);
