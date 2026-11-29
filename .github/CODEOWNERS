@@ -38,3 +38,4 @@
 /scripts/ @KosherKev
 /src/validators.js @KosherKev
 /test/gateway-grants.test.js @KosherKev
+/test/gateway-push.test.js @KosherKev
