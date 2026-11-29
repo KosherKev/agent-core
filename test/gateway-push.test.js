@@ -389,7 +389,7 @@ test('config: inbox_dir and github are optional with defaults, validated, and co
   assert.equal(base.inbox_dir, 'inbox'); assert.equal(base.config_version, 1);
   const { inbox_dir, ...old } = base;
   const v0 = validateConfig(old, home); assert.equal(v0.valid, true); assert.equal(v0.config.inbox_dir, '/h/agent/inbox');
-  assert.deepEqual({ ...v0.config.github }, { remote_base: 'https://github.com/', push_max_bytes: 5242880 });
+  assert.deepEqual({ ...v0.config.github, required_checks: [...v0.config.github.required_checks] }, { remote_base: 'https://github.com/', push_max_bytes: 5242880, merge_mode: 'off', api_base: 'https://api.github.com', required_checks: ['protect-locked-paths', 'tests'], checks_app_id: 15368 });
   assert.equal(validateConfig({ ...base, github: { remote_base: 'https://git.example/', push_max_bytes: 2048 } }, home).config.github.push_max_bytes, 2048);
   assert.equal(validateConfig({ ...base, github: { remote_base: '/srv/remotes' } }, home).config.github.remote_base, '/srv/remotes/');
   for (const bad of ['/elsewhere', '..', '.', '/h/agent', '']) assert.equal(validateConfig({ ...base, inbox_dir: bad }, home).valid, false, bad);
