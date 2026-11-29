@@ -432,3 +432,42 @@ test('src/gateway/push.js imports node: modules and ./tools.js only, runs no she
   for (const bad of ['/ho' + 'me/', '/Us' + 'ers/', 'node:net', 'node:http', 'node:https', 'listen(', 'shell:', 'execSync', 'spawnSync', 'spawn(']) assert.ok(!src.includes(bad), bad);
   assert.ok(!/https?:\/\/[a-z]/.test(src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')), 'no hard-coded host in push.js');
 });
+
+// ---------- https remote: the local bundle fetch needs the file protocol, nothing else does ----------
+function httpsScenario() {
+  const s = scenario(); // s.base is a local bare "GitHub"; the gateway below is pointed at an https name instead
+  const HTTPS = 'https://example.invalid/';
+  const t = tempHome({ github: { remote_base: HTTPS }, githubToken: TOKEN });
+  const credentials = loadCredentials(t.config.credentials_file);
+  const calls = [];
+  const exec = (args, opts) => {
+    const isNet = args.includes('ls-remote') || args.includes('push') || args.some((a) => a.startsWith(HTTPS));
+    calls.push({ args: [...args], net: isNet });
+    if (!isNet) return runGit(args, opts); // the bundle fetch and every local call run for real, unmodified
+    // network calls are served from the local bare repo: same arguments, https URL and scheme rewritten
+    const a2 = args.map((a) => a.startsWith(HTTPS) ? `${s.base}/${a.slice(HTTPS.length)}` : a === 'protocol.https.allow=always' ? 'protocol.file.allow=always' : a);
+    return runGit(a2, opts);
+  };
+  const pusher = createPusher({ config: t.config, credentials, redact: makeRedactor(credentials.secrets()), log: () => {}, exec });
+  return { s, calls, pusher, grant: makeGrant({ task_id: 't1', scope: { repos: ['acme/widgets'], paths: ['docs/'] }, expires_at: FUTURE }) };
+}
+
+test('pushBranch: with an https remote the bundle fetch succeeds under the real hardening (file allowed for that call only)', async () => {
+  const h = httpsScenario();
+  const b = h.s.bundle((d) => put(d, 'docs/new.md', 'new\n'));
+  const r = await h.pusher.push({ run_id: 'r1', grant: h.grant, repo: 'acme/widgets', branch: 'task/t1', bundle_b64: b.b64 });
+  assert.equal(r.head_sha, b.head); assert.equal(h.s.remoteTask(), b.head);
+});
+
+test('pushBranch: with an https remote only the bundle fetch carries protocol.file.allow=always; no network call does', async () => {
+  const h = httpsScenario();
+  const b = h.s.bundle((d) => put(d, 'docs/new.md', 'new\n'));
+  await h.pusher.push({ run_id: 'r1', grant: h.grant, repo: 'acme/widgets', branch: 'task/t1', bundle_b64: b.b64 });
+  const FILE = 'protocol.file.allow=always';
+  const withFile = h.calls.filter((c) => c.args.includes(FILE));
+  assert.equal(withFile.length, 1, 'exactly one call allows file');
+  assert.ok(withFile[0].args.includes('fetch') && withFile[0].args.some((a) => /\.bundle$/.test(a)), 'it is the bundle fetch');
+  assert.ok(h.calls.filter((c) => c.net).length >= 3);
+  for (const c of h.calls.filter((c) => c.net)) assert.ok(!c.args.includes(FILE), `network call allows file: ${c.args[c.args.indexOf('-c') + 0]}`);
+  for (const c of h.calls.filter((c) => !c.args.includes('init'))) assert.ok(c.args.includes('protocol.allow=never'));
+});
