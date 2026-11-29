@@ -1,5 +1,12 @@
 # LOG
 
+## 2026-11-29 (pushBranch https bundle fetch, M1b-2b)
+- Task: allow the local bundle fetch with an https remote. Branch: task/gateway-push-branch (fast-forward). Start sha: c605bde78c48b78d28dec149f21ba707365d3708. New tip: see the task summary.
+- Files changed: src/gateway/push.js, test/gateway-push.test.js, docs/gateway.md, LOG.md.
+- Item 1: chose a narrow per-call option (`allowFile` on `run()`, passed only by the bundle fetch; `hardening()` adds `protocol.file.allow=always` after the other flags, only when the remote is https). Loosening `hardening()` would have allowed `file` on ls-remote, fetch and push as well.
+- Tests: two new (https remote with a real bundle through real git; exactly one call carries `protocol.file.allow=always`, it is the bundle fetch, no network call does). Network calls are served from a local bare repo by an injected exec; local calls run unmodified. Shown to fail first by restoring the old push.js: both fail (32 pass, 2 fail), and pass with the fix.
+- Still unproven: the Linux VM proof. Hand items for Kevin: as in the M1b-2 entry below.
+
 ## 2026-11-29 (Gateway pushBranch, M1b-2)
 - Task: gateway pushBranch (M1b-2). requestMerge is not implemented.
 - Branch: task/gateway-push-branch. Start sha: b3d1de3c3ded9cfbdcb7a27d2394c0a01c74de1f.
