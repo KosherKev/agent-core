@@ -96,13 +96,13 @@ export function createPusher({ config, credentials, redact = (x) => x, log = () 
     }
     return env;
   };
-  const hardening = (hooksDir) => ['-c', `core.hooksPath=${hooksDir}`, '-c', 'protocol.allow=never', '-c', `protocol.${isHttps ? 'https' : 'file'}.allow=always`, '-c', 'transfer.fsckObjects=true', '-c', 'fetch.fsckObjects=true', '-c', 'receive.fsckObjects=true', '-c', 'submodule.recurse=false', '-c', 'core.fsmonitor=false', '-c', 'credential.helper=', '-c', 'http.followRedirects=false', '-c', 'core.symlinks=false'];
+  const hardening = (hooksDir, { allowFile = false } = {}) => ['-c', `core.hooksPath=${hooksDir}`, '-c', 'protocol.allow=never', '-c', `protocol.${isHttps ? 'https' : 'file'}.allow=always`, ...(allowFile && isHttps ? ['-c', 'protocol.file.allow=always'] : []), '-c', 'transfer.fsckObjects=true', '-c', 'fetch.fsckObjects=true', '-c', 'receive.fsckObjects=true', '-c', 'submodule.recurse=false', '-c', 'core.fsmonitor=false', '-c', 'credential.helper=', '-c', 'http.followRedirects=false', '-c', 'core.symlinks=false'];
 
   const dirOk = (dir) => { try { const st = lstatSync(dir); return st.isDirectory() && !st.isSymbolicLink() && st.uid === getuid() && (st.mode & 0o077) === 0; } catch { return false; } };
 
   /** Run one git command. Returns stdout; throws PushError(remote_failed or the given code) on a bad exit. */
-  async function run(ctx, args, { network = false, big = false, failCode = 'push_remote_failed', okCodes = [0] } = {}) {
-    const full = [...hardening(ctx.hooksDir), ...args];
+  async function run(ctx, args, { network = false, big = false, failCode = 'push_remote_failed', okCodes = [0], allowFile = false } = {}) {
+    const full = [...hardening(ctx.hooksDir, { allowFile }), ...args];
     const r = await exec(full, { cwd: ctx.repoDir, env: envFor({ network }), timeout: network ? NET_TIMEOUT_MS : LOCAL_TIMEOUT_MS, maxBuffer: big ? DIFF_OUT : SMALL_OUT });
     if (r.spawnError === 'ENOENT') throw refuse('push_not_allowed', 'git is not installed on the gateway host; refusing');
     if (r.killed) throw refuse(failCode, `git ${args[0]} timed out or produced too much output; refusing`);
@@ -188,7 +188,7 @@ export function createPusher({ config, credentials, redact = (x) => x, log = () 
 
       // ---- 4. verify the bundle against what the gateway now holds, then take it into a private ref ----
       await run(ctx, ['bundle', 'verify', bundlePath], { failCode: 'push_bundle_invalid' });
-      await run(ctx, ['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', bundlePath, `+${bundleRef}:${privRef}`], { failCode: 'push_bundle_invalid' });
+      await run(ctx, ['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', bundlePath, `+${bundleRef}:${privRef}`], { failCode: 'push_bundle_invalid', allowFile: true });
       const head = (await run(ctx, ['rev-parse', '--verify', '--quiet', `${privRef}^{commit}`], { failCode: 'push_bundle_invalid' })).stdout.trim();
       if (head !== headSha) throw refuse('push_bundle_invalid', 'the bundle head does not match its header; refusing');
 
