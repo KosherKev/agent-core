@@ -7,6 +7,8 @@ import { makeRedactor, redactDeep } from './credentials.js';
 import { OUTCOMES, DurabilityError, RunFileTooLarge } from './runs.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { grantHash } from './grants.js';
+import { lstatSync } from 'node:fs';
+import { join } from 'node:path';
 import { createPusher, PushError } from './push.js';
 import { createGithubClient } from './github.js';
 import { gatherFacts, evaluate, latestPush, recordMerge, buildPrBody, prTitle } from './merge.js';
@@ -53,6 +55,23 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
     if (!r) throw new RequestError('run_not_open', 'run is not open on this gateway; refusing');
     return r;
   };
+  /**
+   * Whether the approval file for this run's grant still exists in grants_dir: recompute the canonical hash of the run's stored grant, and require
+   * `<hash>.json` to be a regular file (lstat, so a symlink is refused) inside a real directory. Reads only that directory and the in-memory grant;
+   * writes nothing. Anything else (a missing or symlinked directory, a throw) counts as revoked: fail closed.
+   */
+  const grantStillApproved = (r) => {
+    try {
+      const dir = config.grants_dir;
+      const d = lstatSync(dir);
+      if (d.isSymbolicLink() || !d.isDirectory()) return false;
+      const f = lstatSync(join(dir, `${grantHash(r.grant)}.json`));
+      return f.isFile() && !f.isSymbolicLink();
+    } catch { return false; }
+  };
+  const revoked = () => new RequestError('grant_revoked', 'the grant for this run is no longer approved; refusing');
+  /** `run()` plus the revocation check: the entry point of every runner-facing method on an open run (not ping, openRun or endRun). */
+  const liveRun = (id) => { const r = run(id); if (!grantStillApproved(r)) throw revoked(); return r; };
   const budgetOf = (r) => {
     const s = r.meter.snapshot();
     let remaining = s.remaining_micro;
@@ -135,7 +154,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
     },
     async endRun(p) {
       const r = run(p.run_id);
-      if (r.inflight > 0) throw new RequestError('busy', 'a model call is still in flight on this run; end the run after it settles');
+      if (r.inflight > 0) throw new RequestError('busy', 'a push or merge call is still in flight; try again');
       if (!OUTCOMES.includes(p.outcome)) throw bad(`outcome must be one of ${OUTCOMES.join(', ')}`);
       r.meter.end(p.outcome); // ledger run_end; open reservations stay counted against the grant (conservative)
       runs.end(p.run_id, p.outcome);
@@ -145,21 +164,21 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       return { result: { run_id: p.run_id, record: runs.read(p.run_id).record }, run: r, budget };
     },
     async reserve(p) {
-      const r = run(p.run_id);
+      const r = liveRun(p.run_id);
       const res = doReserve(r, p);
       return { result: { reservation_id: res.id, max_tokens: res.max_tokens, reserved_micro: res.reserved_micro }, run: r };
     },
     async settle(p) {
       // The runner's own usage numbers are never trusted: a paid reservation settles at its full worst case and a free one at 0.
       // Measured cost only comes from modelCall, where the gateway reads the provider's response itself.
-      const r = run(p.run_id);
+      const r = liveRun(p.run_id);
       if (!r.reservations.has(p.reservation_id)) throw new RequestError('reservation', 'unknown reservation; refusing');
       const cost = r.meter.settle({ id: p.reservation_id }, null);
       r.reservations.delete(p.reservation_id);
       return { result: { cost_micro: cost }, run: r };
     },
     async release(p) {
-      const r = run(p.run_id);
+      const r = liveRun(p.run_id);
       if (!r.reservations.has(p.reservation_id)) throw new RequestError('reservation', 'unknown reservation; refusing');
       r.meter.release({ id: p.reservation_id }, typeof p.reason === 'string' ? p.reason : 'released');
       r.reservations.delete(p.reservation_id);
@@ -172,7 +191,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         let rec; try { rec = runs.findRequest(p.run_id, p.request_id); } catch (e) { throw e instanceof RunFileTooLarge ? e : new RequestError('internal', 'cannot read the run record; refusing (fail closed)'); }
         if (rec) { const o = outcomeOf(rec, fpOf(p)); if (o.err) throw o.err; return { result: o.result }; }
       }
-      const r = run(p.run_id);
+      const r = liveRun(p.run_id);
       if (typeof p.request_id !== 'string' || !REQUEST_ID.test(p.request_id)) throw bad('request_id is required (1 to 100 of A-Z a-z 0-9 . _ : -)');
       if (!Array.isArray(p.messages) || p.messages.length < 1 || p.messages.length > MAX_MESSAGES || !p.messages.every((m) => m && typeof m === 'object' && !Array.isArray(m) && typeof m.role === 'string')) throw bad('messages must be a non-empty array of { role, content }');
       checkProvider(p.provider);
@@ -232,7 +251,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       return { result: o.result, run: r };
     },
     async journalAppend(p) {
-      const r = run(p.run_id);
+      const r = liveRun(p.run_id);
       const hasEntry = p.entry !== undefined; const hasCap = p.capability_added !== undefined;
       if (hasEntry === hasCap) throw bad('give exactly one of entry or capability_added');
       if (hasEntry) runs.journal(p.run_id, p.entry); else runs.capabilityAdded(p.run_id, p.capability_added);
@@ -246,7 +265,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
     },
     async pushBranch(p) {
       // Authorised by the grant bound to an OPEN run, never by who is calling (there is no caller identity). It spends no budget and is not a metered tool call.
-      const r = run(p.run_id);
+      const r = liveRun(p.run_id);
       if (r.pushing) throw new RequestError('busy', 'a push is already in progress on this run');
       r.pushing = true; r.inflight += 1;
       try {
@@ -261,7 +280,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
     },
     async openPullRequest(p) {
       // The gateway opens the PR for the branch it pushed, with its own token. Nothing the runner sends reaches GitHub: the title and body are built here from recorded facts.
-      const r = run(p.run_id);
+      const r = liveRun(p.run_id);
       if (config.github.merge_mode === 'off') throw new RequestError('merge_off', 'pull requests and merges are switched off on this gateway (github.merge_mode is off); refusing');
       if (Date.parse(r.grant.expires_at) <= now()) throw new RequestError('grant_expired', 'the grant for this run has expired; refusing');
       const rec = latestPush(config.runs_dir, p.run_id);
@@ -291,15 +310,16 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
     async requestMerge(p) {
       // A DECISION only: this gateway never calls a merge endpoint. Every fact is read from GitHub by the gateway; nothing comes from the caller but the run id.
       const r = run(p.run_id);
+      const approved = grantStillApproved(r); // a revoked grant is a failed `run` check in a logged decision, not a throw
       if (r.merging) throw new RequestError('busy', 'a pull request or merge request is already in progress on this run');
       r.merging = true; r.inflight += 1;
       try {
         const mode = config.github.merge_mode;
         const rec = latestPush(config.runs_dir, p.run_id);
         const b = budgetOf(r);
-        const run0 = { open: true, grant_expired: !(Date.parse(r.grant.expires_at) > now()), budget_ok: b.settled_micro + b.reserved_micro <= b.budget_micro && b.tool_calls <= b.max_tool_calls };
+        const run0 = { open: true, grant_revoked: !approved, grant_expired: !(Date.parse(r.grant.expires_at) > now()), budget_ok: b.settled_micro + b.reserved_micro <= b.budget_micro && b.tool_calls <= b.max_tool_calls };
         const repoOk = rec && r.grant.scope?.repos?.includes(rec.repo) && rec.branch === `task/${r.grant.task_id}`;
-        const facts = mode === 'dry_run' && repoOk ? await gatherFacts({ gh, rec }) : null;
+        const facts = mode === 'dry_run' && repoOk && approved ? await gatherFacts({ gh, rec }) : null;
         const d = evaluate({ mode, run: run0, rec: repoOk ? rec : null, facts, cfg: config.github, riskTable: risk, grant: r.grant });
         const entry = { ts: new Date(now()).toISOString(), kind: 'requestMerge', run_id: p.run_id, mode, repo: rec?.repo ?? null, branch: rec?.branch ?? null, pr: d.pr?.number ?? null, head_sha: rec?.head_sha ?? null, base_sha: rec?.base_sha ?? null,
           pr_head_sha: facts && !facts.pr?.error ? facts.pr.head?.sha ?? null : null, pr_base_sha: facts && !facts.pr?.error ? facts.pr.base?.sha ?? null : null, default_tip: facts && typeof facts.tip === 'string' ? facts.tip : null, mergeable_state: facts && !facts.pr?.error ? facts.pr.mergeable_state ?? null : null,
