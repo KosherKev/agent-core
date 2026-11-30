@@ -2,6 +2,8 @@ import { readFileSync, appendFileSync, chmodSync, openSync, closeSync, fsyncSync
 import { join } from 'node:path';
 import { parseLocked, isLocked } from './lockpaths.js';
 import { tierOf, highestTier } from './risk.js';
+import { priceKey } from './prices.js';
+import { priceFor } from '../grant/index.js';
 
 /**
  * The merge decision (dry run only: nothing here can merge). `evaluate` is pure: it takes facts the gateway fetched from GitHub itself
@@ -219,4 +221,20 @@ export function evaluate({ mode, run, rec, facts, cfg, riskTable, grant, oversee
   checks.push(res('overseer', overseer.ok === true, overseer.detail));
   const eligible = checks.every((c) => c.ok);
   return { eligible, would_merge: false, mode, checks, pr: pr ? { number: pr.number, url: typeof pr.html_url === 'string' ? pr.html_url : null } : null, log: { paths: pathsLog, check_runs: crLog } };
+}
+
+/**
+ * What `github.merge_mode: "live"` needs that config.json alone cannot show: a GitHub token in the credentials, a risk table that loaded, and a price entry
+ * for the overseer model. Returns a list of messages (empty when nothing is missing); each names the missing piece and never a value. Other modes: always [].
+ * (live_repos and the overseer section are checked by validateConfig.)
+ */
+export function liveStartProblems({ config, credentials, priceTable, riskTable }) {
+  if (config.github.merge_mode !== 'live') return [];
+  const out = [];
+  if (!credentials?.githubToken?.()) out.push('github.merge_mode "live" requires a GitHub token in the credentials file');
+  if (!riskTable) out.push('github.merge_mode "live" requires a valid risk table');
+  let price = null;
+  try { price = config.overseer.provider && config.overseer.model ? priceFor(priceTable, priceKey(config.overseer.provider, config.overseer.model)) : null; } catch { price = null; }
+  if (price === null || price === undefined) out.push('github.merge_mode "live" requires a price entry for the overseer model in config/prices.json');
+  return out;
 }

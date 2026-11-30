@@ -3,8 +3,8 @@ import http from 'node:http';
 
 /**
  * A small GitHub REST client for the merge decision. node:https only (node:http only for a loopback api_base, so tests can run a fake GitHub).
- * It can call exactly the endpoints below and nothing else: seven reads and ONE write (POST /repos/{o}/{r}/pulls). There is no method for a merge,
- * a PATCH or a DELETE, and the request function refuses any method and path that is not on the allowlist.
+ * It can call exactly the endpoints below and nothing else: seven reads and TWO writes (POST /repos/{o}/{r}/pulls, and PUT /repos/{o}/{r}/pulls/{n}/merge).
+ * There is no method for a PATCH or a DELETE, no branch deletion and no revert, and the request function refuses any method and path that is not on the allowlist.
  * Limits: 1 MiB response, 15 s, no redirects (any 3xx is an error), JSON only. Every failure is a GithubError carrying a short class; a response body,
  * a header or the token is never put in an error.
  */
@@ -28,6 +28,7 @@ export const ALLOWED = Object.freeze([
   ['GET', new RegExp(`^/repos/${SEG}/${SEG}/compare/${SHA}\\.\\.\\.${SHA}$`)],
   ['GET', new RegExp(`^/repos/${SEG}/${SEG}/contents/\\.github/locked-paths\\.txt\\?ref=${SHA}$`)],
   ['POST', new RegExp(`^/repos/${SEG}/${SEG}/pulls$`)],
+  ['PUT', new RegExp(`^/repos/${SEG}/${SEG}/pulls/[0-9]{1,9}/merge$`)],
 ]);
 export const endpointAllowed = (method, path) => ALLOWED.some(([m, re]) => m === method && re.test(path));
 
@@ -93,5 +94,10 @@ export function createGithubClient({ config, credentials, timeoutMs = TIMEOUT_MS
     getLockedPathsFile: (repo, baseSha) => { need(typeof baseSha === 'string' && SHA_RE.test(baseSha), 'sha'); return request('GET', `${repoPath(repo)}/contents/.github/locked-paths.txt?ref=${baseSha}`); },
     /** The one write: open a pull request. `body` is built by the gateway (merge.js), never from runner text. */
     createPull: (repo, { title, head, base, body }) => { need(typeof title === 'string' && typeof head === 'string' && typeof base === 'string' && typeof body === 'string', 'pull request'); return request('POST', `${repoPath(repo)}/pulls`, { title, head, base, body, draft: false }); },
+    /**
+     * The second write: merge a pull request (merge commit only). The body is built here from a verified head sha and a title the gateway composed;
+     * there is no commit_message and nothing the runner wrote. A 200 is returned as parsed JSON; any other status is a GithubError (kind http_<status>, or rate_limited for 403/429).
+     */
+    mergePull: (repo, n, { sha, title }) => { need(Number.isSafeInteger(n) && n > 0 && n < 1e9, 'pull number'); need(typeof sha === 'string' && SHA_RE.test(sha), 'sha'); need(typeof title === 'string' && title.length > 0 && title.length <= 200, 'merge title'); return request('PUT', `${repoPath(repo)}/pulls/${n}/merge`, { sha, merge_method: 'merge', commit_title: title }); },
   });
 }

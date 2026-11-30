@@ -10,6 +10,7 @@ import { createFileLedgerStore } from './store.js';
 import { createRunStore } from './runs.js';
 import { loadCredentials } from './credentials.js';
 import { createGatewayApi, NOT_IMPLEMENTED } from './api.js';
+import { liveStartProblems } from './merge.js';
 import { createGatewayServer } from './server.js';
 import { resolveGroup } from './sys.js';
 import { checkRealLayout } from './layout.js';
@@ -52,7 +53,7 @@ export const EXIT = Object.freeze({ OK: 0, FAILED: 1, NOT_IMPLEMENTED: 2, USAGE:
  * Start the gateway process from config. deps are injectable for tests: { getPeerUid, transport, priceFile, now }.
  * Fails closed: a bad config, credential file or ledger directory throws before anything listens.
  */
-export async function startGateway({ home = agentHome(), getPeerUid, serverOpts = {}, transport, priceFile = DEFAULT_PRICE_FILE, now = Date.now, log = () => {} } = {}) {
+export async function startGateway({ home = agentHome(), getPeerUid, serverOpts = {}, transport, priceFile = DEFAULT_PRICE_FILE, riskFile, now = Date.now, log = () => {} } = {}) {
   const loaded = loadConfig(home);
   if (!loaded.valid) throw new Error(`config invalid: ${loaded.errors[0]}`);
   const config = loaded.config;
@@ -62,8 +63,10 @@ export async function startGateway({ home = agentHome(), getPeerUid, serverOpts 
   const redact = makeRedactor(credentials.secrets());
   const { table, error } = loadGatewayPrices(priceFile);
   if (!table) throw new Error(`price table unusable: ${error}`);
-  const risk = loadRiskTable();
+  const risk = loadRiskTable(riskFile);
   if (!risk.table) throw new Error(`risk table unusable: ${risk.error}`);
+  const liveProblems = liveStartProblems({ config, credentials, priceTable: table, riskTable: risk.table });
+  if (liveProblems.length) throw new Error(`config invalid: ${liveProblems.join('; ')}`);
   const store = createFileLedgerStore(config.ledger_dir, { now });
   const runs = createRunStore(config.runs_dir, { now, maxBytes: config.run_file_max_bytes });
   const runnerGid = resolveGroup(config.runner_group);
