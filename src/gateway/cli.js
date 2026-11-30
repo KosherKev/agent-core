@@ -120,7 +120,7 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
         if (c.overseer.provider) {
           let spent = 'unknown (spend record not readable by this user)';
           try { spent = `$${microToUsd(createOverseerSpend(c.runs_dir).total())}`; } catch { /* shown as unknown */ }
-          io.out(`overseer: ${c.overseer.provider}/${c.overseer.model}\noverseer spend this month (UTC): ${spent} of $${microToUsd(c.overseer.monthly_cap_micro)} cap`);
+          io.out(`overseer: ${c.overseer.provider}/${c.overseer.model}\noverseer vendor: ${c.overseer.vendor}\noverseer runner_vendors: ${c.overseer.runner_vendors.join(', ')}\noverseer spend this month (UTC): ${spent} of $${microToUsd(c.overseer.monthly_cap_micro)} cap`);
         } else io.out('overseer: not configured (requestReview is refused)');
         if (grantsDirMissing(c.grants_dir, deps.lstat)) io.out(`grants:  the approved-grants directory is MISSING (${c.grants_dir}); every openRun is refused until it exists. Create it as the gateway user: install -d -m 0700 ${c.grants_dir}`);
         if (grantsDirMissing(c.inbox_dir, deps.lstat)) io.out(`inbox:   the pushBranch inbox directory is MISSING (${c.inbox_dir}); every pushBranch is refused until it exists. Create it as the gateway user: install -d -m 0700 ${c.inbox_dir}`);
