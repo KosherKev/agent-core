@@ -88,6 +88,10 @@
       "path": "src/gateway/doctor.js"
     },
     {
+      "name": "gateway/github",
+      "path": "src/gateway/github.js"
+    },
+    {
       "name": "gateway/grants",
       "path": "src/gateway/grants.js"
     },
@@ -98,6 +102,14 @@
     {
       "name": "gateway/layout",
       "path": "src/gateway/layout.js"
+    },
+    {
+      "name": "gateway/lockpaths",
+      "path": "src/gateway/lockpaths.js"
+    },
+    {
+      "name": "gateway/merge",
+      "path": "src/gateway/merge.js"
     },
     {
       "name": "gateway/prices",
@@ -114,6 +126,10 @@
     {
       "name": "gateway/push",
       "path": "src/gateway/push.js"
+    },
+    {
+      "name": "gateway/risk",
+      "path": "src/gateway/risk.js"
     },
     {
       "name": "gateway/runs",
