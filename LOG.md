@@ -1,6 +1,23 @@
 # LOG
 
 ## 2026-11-30 (Overseer review, dry-run consumer only, M1c)
+## M1b-3d
+- What changed:
+  1. Tests: elapsed-time measurements that used `Date.now` now use `performance.now()` (monotonic); the idle-timeout test computes one elapsed value. The spec-changed test runs on an injected clock.
+  2. `overseerCheck`: a review `ts` more than 5 s in the future (`FUTURE_TOLERANCE_MS`, constant in code) is `expired`; within 5 s the age counts as 0.
+  3. `overseer.runner_vendors` errors are five distinct messages, each starting `config invalid: overseer.runner_vendors`; entries are named by index, never echoed.
+  4. `openPullRequest` is `busy` ("a push is in progress on this run; refusing") while a push is in flight, checked right after the grant check. `pushBranch` is now also `busy` while a pull request, merge or review call is in flight.
+  5. docs/gateway.md busy replies and config errors; docs/overseer.md future-dated reviews.
+- Root cause of the overseer spec_changed failure: the old `overseerCheck` computed `age = now - Date.parse(ts)` and treated ANY negative age as `expired`. The test took its review `ts` and the later `requestMerge` `now` from the real wall clock; when time sync stepped the clock back even by a few ms between the two, age was negative and the check said `expired` instead of `approved` (`false !== true`). Reproduced deterministically with an injected clock stepped back 1 s after the review (test "ROOT CAUSE ..."): `expired` on main, `approved` now. Both sides changed: the code tolerates 5 s of jitter, and the test uses an injected clock.
+- Other wall-clock elapsed-time assertions found (all switched to `performance.now()`): gateway-hardening (until helper), gateway-requests (until helper, idle test), gateway-shutdown (until helper and 6 timings), gateway-restart (until helper and one timing), ledger.test.js (5 timings and a CPU/elapsed pair), ledger-lock.test.js (round deadline). `Date.now()` that seeds lock-file `at_ms` values or builds timestamps (ledger tests, builder-adapter, builder-confine) is data, not elapsed time, and is unchanged.
+- Wall-clock validity comparisons in src/gateway/: overseer.js review age (changed, above); grant `expires_at` in api.js (openPullRequest, requestMerge), push.js and grants.js preflight (inherent wall-clock expiry, left); the monthly overseer cap key (UTC month, inherent, left); run/spend/review `ts` values are only written, never compared, elsewhere.
+- Tests added (test/gateway-overseer.test.js): ROOT CAUSE clock-step test; clock steps of 1 s and 1 h both ways; overseerCheck future-dated reviews (1 s, 5 s edge, 10 s, far future, normal TTL); runner_vendors messages and no echo; openPullRequest/push exclusion with a held push and a held PR call.
+- Locked test edits: gateway-overseer.test.js (injected clock in the spec-changed test, scenario option `ghOverride`, new tests); gateway-requests, gateway-shutdown, gateway-restart, gateway-hardening, ledger, ledger-lock tests (monotonic timings only).
+- Node versions run: 22.23.5 and 24.22.3, 1012 tests each, 0 fail; 100 repeated runs of each of the two named tests on each Node, 0 failures of 200 per Node (Node 20 not installed).
+- Mutation checks: removing the negative-age rule turned the clock-step, future-dated and overseerCheck unit tests red; removing the busy check in openPullRequest turned the exclusion test red. On main's src the new tests cannot load (they import the new constant); the 1 s future case is the true red-first, because main already called every negative age expired, so the 10 s case passes on main.
+- Decisions taken where the spec was silent: the 1 h backward step makes the review expired by design (the rule from item 2), so the step test asserts that, and +1 h exactly stays ok (age equals the TTL); the push-busy check in openPullRequest sits right after the grant check so it wins over later refusals.
+- Not done / surprises: the spec said `pushBranch` already returned busy during a pull request call. It did not (only during a review). I added that refusal so the stated behaviour holds; `requestMerge` itself is unchanged, but a `pushBranch` during a `requestMerge` is now busy too, since both use the same in-flight flag.
+
 ## M1c-c
 - What changed:
   1. Config: `overseer.runner_vendors` required (non-empty, distinct, `^[a-z0-9][a-z0-9._-]{0,63}$`) whenever an `overseer` section exists; optional `providers.<x>.vendor` (same pattern); a provider's vendor is that field or its key. The frozen config carries `overseer.runner_vendors`, `overseer.vendor` and `providers.<x>.vendor`.
