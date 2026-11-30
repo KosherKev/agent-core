@@ -35,7 +35,9 @@ A review is only meaningful for one head sha. It is recorded against the pushed 
 | provider unreachable, timeout, 4xx or 5xx | error line, no verdict, `overseer_unavailable`; never retried |
 | HTTP 429 | error line, `overseer_rate_limited` |
 | the monthly cap would be exceeded | error line, `overseer_cap_reached`, no model call |
-| overseer provider equals a provider the run called | `same_vendor` |
+| the overseer's vendor is in `overseer.runner_vendors` (start refused; at review time `same_vendor`) | refuses to start / `same_vendor` |
+| the overseer's vendor equals the vendor of a provider the run called | `same_vendor` |
+| the run's spend file is empty | reviewed (the declaration is the control) |
 | the run's providers cannot be determined from its spend log | `runner_vendor_unknown` |
 | no price for `provider|model` in the price table | `no_price` |
 | `requestMerge`, latest review for the pushed head | `not_reviewed`, `blocked`, `expired`, `unavailable`, or ok `approved`. Only ok lets `eligible` be true |
@@ -49,18 +51,26 @@ The call is reserved before it is made (worst case: every input byte as a token 
 ## Config (`config.json`, `config_version` stays 1)
 
 ```
-"overseer": { "provider": "<a key of providers>", "model": "<model id>",
+"overseer": { "provider": "<a key of providers>", "model": "<model id>", "runner_vendors": ["anthropic"],
               "max_diff_bytes": 200000, "monthly_cap_micro": 5000000, "review_ttl_seconds": 3600, "timeout_ms": 60000 }
 ```
 
 `provider` and `model` have no defaults and must be given together; without them `requestReview` is refused. The other four are optional (defaults shown).
 
+**`runner_vendors` is required whenever an `overseer` section exists** (a section without it is invalid config and the gateway refuses to start): a non-empty array of distinct lowercase strings matching `^[a-z0-9][a-z0-9._-]{0,63}$`, the vendors that write Kevin's code. The vendor of a provider is the optional `vendor` field of its `providers` entry (same pattern), otherwise its key. If the overseer provider's vendor is in `runner_vendors`, the gateway refuses to start (the error names the vendor) and `requestReview` refuses `same_vendor`. A home with no `overseer` section starts as before.
+
+**Why the spend log alone is not enough.** The run's `<run_id>.spend.jsonl` records only calls made through the gateway's `modelCall`. Real branches are written by the orchestrator's builder, outside the gateway, so that file is usually empty and says nothing about the runner's vendor. The spend-log rule is kept (it compares vendors, not provider keys: `same_vendor` if any provider the run called has the overseer's vendor; a missing spend file or a `reserve` line with no provider is still `runner_vendor_unknown`), but the control is the declaration. **An empty spend file is deliberately reviewed** (failing closed on it would refuse every real run); `runner_vendors` is what keeps the overseer a different vendor. The gateway cannot discover the builder's vendor; Kevin declares it.
+
+**Prices.** A price table entry that is empty (`{}`) makes the gateway refuse to start (`price table entry ... is invalid`), so `no_price` means there is no entry for `provider|model`. Adding the overseer model needs an edit to the locked `config/prices.json` through a locked-file PR (and a new (h) locked-set record).
+
+**Review and push exclusion.** While a review is in flight on a run, `pushBranch` and `openPullRequest` are refused with `busy` ("a review is in progress on this run; refusing"), and `endRun` is `busy` ("a push, merge or review call is still in flight; try again"). A review already started still completes. The other direction (a review during a push) was already refused.
+
 ## Hand steps for Kevin
 
 1. Add the overseer's provider to `providers` in `config.json` (its `base_url`) and its key to `credentials.json` under `providers.<name>` (the redactor already covers every provider key).
 2. Add a price entry keyed `<provider>|<model>` to `config/prices.json` (locked file). Without it every review is `no_price`.
-3. Add the `overseer` section above. Choose a vendor different from the runner's.
+3. Add the `overseer` section above, with `runner_vendors` naming the vendor(s) that write the code. Choose an overseer vendor different from them.
 4. **Approve the grant with its task spec:** `agent grant approve grant.json --spec TASK_SPEC.md` (the orchestrator's TASK_SPEC.md is the intended spec file). The spec must be a regular file (not a symlink), 1 to 20000 bytes, valid UTF-8, no NUL byte. On a terminal the prompt shows the spec's byte count and the first 16 hex characters of its sha256 next to the grant summary, and always asks. The spec is stored as `<grants_dir>/<grant hash>.spec.md` (0600, gateway-owned, written first, then the approval); it is a sibling of the approval file and is not part of the grant hash, so existing approvals are unchanged. To replace it, run the same command again with the new file: the prompt shows the old and new sha prefixes (without a terminal `--yes` is required, and it still replaces). Approving without `--spec` removes nothing. `agent grant list` shows `spec <sha16> <bytes>` or `no spec` per approval, and `orphan spec` for a spec file with no approval (ignored everywhere); `agent grant revoke` removes both files. The overseer reads only this file, so the spec is the text Kevin approved: the runner cannot write it, and a run-record `task_spec` line is ignored. Each review records the spec's sha256, and a review made against another spec no longer counts.
 5. Lock `test/gateway-overseer.test.js`.
 
-`agent status` shows the overseer provider and model and this month's spend against the cap (never the key). `agent merge:report` shows an `overseer` column for each decision.
+`agent status` shows the overseer provider and model, `overseer vendor:` and `overseer runner_vendors:` and this month's spend against the cap (never the key). `agent merge:report` shows an `overseer` column for each decision.
