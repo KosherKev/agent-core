@@ -22,9 +22,7 @@ test('the gateway never opens a TCP listener: every listen() call takes a path, 
     const t = readFileSync(f, 'utf8');
     for (const m of t.matchAll(/\.listen\(([^)]*)\)/g)) assert.match(m[1], /^\s*p\b/, `${f}: listen(${m[1]})`);
     assert.ok(!/createServer\(/.test(t.replace(/net\.createServer/g, '')), `${f} creates a non-net server`);
-    // github.js is the one client of the GitHub REST API (node:https, and node:http for a loopback api_base only); it makes requests and never serves.
-    const clientOnly = f.endsWith('/src/gateway/github.js');
-    assert.ok(!(clientOnly ? /from 'node:(http2|dgram|tls)'/ : /from 'node:(http|https|http2|dgram|tls)'/).test(t), `${f} imports a network server module`);
+    assert.ok(!/from 'node:(http|https|http2|dgram|tls)'/.test(t), `${f} imports a network server module`);
   }
 });
 
@@ -35,21 +33,16 @@ test('src/gateway does not import from or write to locked paths (it only imports
   }
 });
 
-test('network tokens (fetch(, node:net, node:http(s), WebSocket, XMLHttpRequest) appear only in server.js, client.js, proxy.js and github.js', () => {
+test('network tokens (fetch(, node:net, node:http(s), WebSocket, XMLHttpRequest) appear only in server.js, client.js and proxy.js', () => {
   const banned = /\bfetch\s*\(|fetchFn|node:https?|node:net|XMLHttpRequest|WebSocket/;
-  const allowed = new Set(['server.js', 'client.js', 'proxy.js', 'github.js']);
+  const allowed = new Set(['server.js', 'client.js', 'proxy.js']);
   const here = files(join(root, 'src', 'gateway')); const bin = files(join(root, 'bin'));
   for (const f of [...here, ...bin]) {
     const name = f.split('/').pop();
     if (allowed.has(name) && f.includes('/src/gateway/')) continue;
-    assert.ok(!banned.test(readFileSync(f, 'utf8')), `${f} must not carry a network token (only server.js, client.js, proxy.js and github.js may)`);
+    assert.ok(!banned.test(readFileSync(f, 'utf8')), `${f} must not carry a network token (only server.js, client.js and proxy.js may)`);
   }
   // the three allowed files really are the ones that use the network
   assert.match(readFileSync(join(root, 'src', 'gateway', 'server.js'), 'utf8'), /node:net/);
   assert.match(readFileSync(join(root, 'src', 'gateway', 'client.js'), 'utf8'), /node:net/);
-  assert.match(readFileSync(join(root, 'src', 'gateway', 'github.js'), 'utf8'), /node:https/);
-  // and nothing else: the set of files carrying a network token is exactly these (a new file must be added here on purpose)
-  const carriers = here.filter((f) => f.includes('/src/gateway/') && banned.test(readFileSync(f, 'utf8'))).map((f) => f.split('/').pop()).sort();
-  for (const c of carriers) assert.ok(allowed.has(c), `${c} carries a network token`);
-  assert.ok(!carriers.includes('merge.js') && !carriers.includes('lockpaths.js') && !carriers.includes('risk.js'), 'merge.js, lockpaths.js and risk.js stay pure');
 });

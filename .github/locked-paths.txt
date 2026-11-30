@@ -39,7 +39,3 @@ scripts/
 src/validators.js
 test/gateway-grants.test.js
 test/gateway-push.test.js
-test/gateway-merge.test.js
-test/gateway-github.test.js
-test/gateway-lockpaths-parity.test.js
-test/gateway-fake-github.js

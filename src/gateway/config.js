@@ -30,21 +30,7 @@ export const LIMITS = Object.freeze({
 /** pushBranch settings: [default, min, max] for the bundle size cap. */
 export const PUSH_MAX_BYTES = [5 * 1024 * 1024, 1024, 64 * 1024 * 1024];
 export const DEFAULT_REMOTE_BASE = 'https://github.com/';
-const GITHUB_KEYS = ['remote_base', 'push_max_bytes', 'merge_mode', 'api_base', 'required_checks', 'checks_app_id'];
-export const DEFAULT_API_BASE = 'https://api.github.com';
-export const DEFAULT_REQUIRED_CHECKS = Object.freeze(['protect-locked-paths', 'tests']);
-export const DEFAULT_CHECKS_APP_ID = 15368;
-export const MERGE_MODES = Object.freeze(['off', 'dry_run']);
-const CHECK_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._:\/()@+-]{0,99}$/;
-/** https, or http only for 127.0.0.1 / localhost with a port (tests); origin only. */
-export function checkApiBase(b) {
-  if (typeof b !== 'string' || !b || b.length > 200 || /\s/.test(b)) return 'must be a non-empty string without whitespace';
-  let u; try { u = new URL(b); } catch { return 'must be an https URL'; }
-  if (u.username || u.password || u.search || u.hash || (u.pathname !== '/' && u.pathname !== '')) return 'must be an origin only (no credentials, path, query or fragment)';
-  if (u.protocol === 'https:') return null;
-  if (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && u.port) return null;
-  return 'must be https (plain http only for 127.0.0.1 or localhost with a port)';
-}
+const GITHUB_KEYS = ['remote_base', 'push_max_bytes'];
 const normBase = (b) => (b.endsWith('/') ? b : `${b}/`);
 /** https only (no credentials, query or fragment), or an absolute local path (for tests with a bare repo as the remote). */
 export function checkRemoteBase(b) {
@@ -94,13 +80,6 @@ export function validateConfig(raw, home) {
       for (const k of Object.keys(gh)) if (!GITHUB_KEYS.includes(k)) errors.push(`unknown key "github.${k.slice(0, 40)}"`);
       if (gh.remote_base !== undefined) { const why = checkRemoteBase(gh.remote_base); if (why) errors.push(`github.remote_base: ${why}`); }
       const [, lo, hi] = PUSH_MAX_BYTES;
-      if (gh.merge_mode !== undefined) {
-        if (gh.merge_mode === 'live') errors.push('github.merge_mode "live" is not available until M1b-4; use "off" or "dry_run"');
-        else if (!MERGE_MODES.includes(gh.merge_mode)) errors.push('github.merge_mode must be "off" or "dry_run"');
-      }
-      if (gh.api_base !== undefined) { const why = checkApiBase(gh.api_base); if (why) errors.push(`github.api_base: ${why}`); }
-      if (gh.required_checks !== undefined && !(Array.isArray(gh.required_checks) && gh.required_checks.length >= 1 && gh.required_checks.length <= 20 && gh.required_checks.every((n) => typeof n === 'string' && CHECK_NAME.test(n)) && new Set(gh.required_checks).size === gh.required_checks.length)) errors.push('github.required_checks must be 1 to 20 distinct check names');
-      if (gh.checks_app_id !== undefined && !(Number.isSafeInteger(gh.checks_app_id) && gh.checks_app_id > 0)) errors.push('github.checks_app_id must be a positive integer');
       if (gh.push_max_bytes !== undefined && !(Number.isSafeInteger(gh.push_max_bytes) && gh.push_max_bytes >= lo && gh.push_max_bytes <= hi)) errors.push(`github.push_max_bytes must be an integer from ${lo} to ${hi}`);
     }
   }
@@ -146,7 +125,7 @@ export function validateConfig(raw, home) {
   const config = Object.freeze({
     config_version: CONFIG_VERSION, home,
     socket_dir: socketDir, socket_path: socketPath, runner_group: raw.runner_group, ledger_dir: at(raw.ledger_dir), credentials_file: at(raw.credentials_file), runs_dir: at(raw.runs_dir), pid_file: at(raw.pid_file), grants_dir: grantsDir, inbox_dir: inboxDir,
-    github: Object.freeze({ remote_base: normBase(raw.github?.remote_base ?? DEFAULT_REMOTE_BASE), push_max_bytes: raw.github?.push_max_bytes ?? PUSH_MAX_BYTES[0], merge_mode: raw.github?.merge_mode ?? 'off', api_base: new URL(raw.github?.api_base ?? DEFAULT_API_BASE).origin, required_checks: Object.freeze([...(raw.github?.required_checks ?? DEFAULT_REQUIRED_CHECKS)]), checks_app_id: raw.github?.checks_app_id ?? DEFAULT_CHECKS_APP_ID }),
+    github: Object.freeze({ remote_base: normBase(raw.github?.remote_base ?? DEFAULT_REMOTE_BASE), push_max_bytes: raw.github?.push_max_bytes ?? PUSH_MAX_BYTES[0] }),
     identities: Object.freeze({ gateway_uid: ids.gateway_uid, runner_uid: ids.runner_uid }),
     allowed_peer_uids: Object.freeze([...(raw.allowed_peer_uids ?? [])]),
     ...Object.fromEntries(Object.entries(LIMITS).map(([k, [d]]) => [k, raw[k] ?? d])),

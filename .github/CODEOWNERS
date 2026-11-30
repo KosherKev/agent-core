@@ -39,7 +39,3 @@
 /src/validators.js @KosherKev
 /test/gateway-grants.test.js @KosherKev
 /test/gateway-push.test.js @KosherKev
-/test/gateway-merge.test.js @KosherKev
-/test/gateway-github.test.js @KosherKev
-/test/gateway-lockpaths-parity.test.js @KosherKev
-/test/gateway-fake-github.js @KosherKev
