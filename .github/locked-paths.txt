@@ -43,3 +43,4 @@ test/gateway-merge.test.js
 test/gateway-github.test.js
 test/gateway-lockpaths-parity.test.js
 test/gateway-fake-github.js
+test/gateway-m1b3b.test.js

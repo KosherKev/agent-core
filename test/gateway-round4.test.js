@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { tempHome, makeGrant, chatOk, FREE_MODEL, approveAll } from './gateway-helpers.js';
+import { tempHome, makeGrant, chatOk, FREE_MODEL, approveAllIn } from './gateway-helpers.js';
 import { createFileLedgerStore } from '../src/gateway/store.js';
 import { createRunStore } from '../src/gateway/runs.js';
 import { loadCredentials, makeRedactor } from '../src/gateway/credentials.js';
@@ -23,7 +23,7 @@ function build(t, { runsOpts = {} } = {}) {
   const wrapped = async (...a) => { hits.push(1); return okTransport(...a); };
   const store = createFileLedgerStore(t.config.ledger_dir, {});
   const runs = createRunStore(t.config.runs_dir, runsOpts);
-  const api = createGatewayApi({ config: t.config, store, runs, credentials, priceTable: loadPriceTable().table, approvals: approveAll, transport: wrapped, makeSink: (id) => createSpendSink(join(t.config.runs_dir, `${id}.spend.jsonl`), redact) });
+  const api = createGatewayApi({ config: t.config, store, runs, credentials, priceTable: loadPriceTable().table, approvals: approveAllIn(t.config), transport: wrapped, makeSink: (id) => createSpendSink(join(t.config.runs_dir, `${id}.spend.jsonl`), redact) });
   return { api, runs, hits, store };
 }
 async function okTransport() { return new Response(JSON.stringify(chatOk('ok').body), { status: 200, headers: { 'content-type': 'application/json' } }); }

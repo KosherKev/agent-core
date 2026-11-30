@@ -103,13 +103,14 @@ function comparePaths(compare) {
 
 /**
  * evaluate({ mode, run, rec, facts, cfg, riskTable, grant }) -> { eligible, would_merge, mode, checks, pr, log }
- * run: { open, grant_expired, budget_ok }. cfg: { required_checks, checks_app_id }. Pure: no I/O.
+ * run: { open, grant_revoked?, grant_expired, budget_ok }. cfg: { required_checks, checks_app_id }. Pure: no I/O.
  */
 export function evaluate({ mode, run, rec, facts, cfg, riskTable, grant }) {
   const checks = [];
   const off = mode !== 'dry_run';
   const why = [];
   if (!run.open) why.push('run_not_open');
+  if (run.grant_revoked) why.push('grant_revoked');
   if (run.grant_expired) why.push('grant_expired');
   if (!run.budget_ok) why.push('budget_exceeded');
   if (off) why.push(mode === 'off' ? 'merge_mode_off' : 'merge_mode_unknown');
@@ -145,10 +146,16 @@ export function evaluate({ mode, run, rec, facts, cfg, riskTable, grant }) {
     if (!pr) detail = 'no_pr';
     else if (isErr(f.tip)) detail = `default_tip_${f.tip?.error ?? 'unknown'}`;
     else if (pr.base?.sha !== f.tip) detail = 'behind main';
-    else if (pr.mergeable_state === 'clean') { ok = true; detail = 'clean'; }
-    else if (pr.mergeable_state === 'unknown' || pr.mergeable_state === null || pr.mergeable_state === undefined) detail = 'retry';
-    else if (pr.mergeable_state === 'behind') detail = 'behind main';
-    else detail = `mergeable_state_${sanitize(pr.mergeable_state, 30)}`;
+    else {
+      // `unstable` (a check failing or pending) passes here: the `checks` check carries that failure, so it is not reported twice.
+      const m = pr.mergeable_state;
+      if (m === 'clean' || m === 'has_hooks' || m === 'unstable') { ok = true; detail = m; }
+      else if (m === 'unknown' || m === null || m === undefined) detail = 'retry';
+      else if (m === 'behind') detail = 'behind main';
+      else if (m === 'dirty') detail = 'conflicts';
+      else if (m === 'blocked') detail = 'blocked_by_rules';
+      else detail = 'unrecognized_state';
+    }
     checks.push(res('up_to_date', ok, detail));
   }
   // d. checks

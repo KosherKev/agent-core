@@ -8,6 +8,7 @@ import { loadCredentials } from '../src/gateway/credentials.js';
 import { createGatewayApi } from '../src/gateway/api.js';
 import { parsePriceTable, loadPriceTable } from '../src/grant/index.js';
 import { createSpendSink } from '../src/grant/index.js';
+import { canonicalize, grantHash } from '../src/gateway/grants.js';
 import { makeRedactor } from '../src/gateway/credentials.js';
 import { startMock, FAKE_KEY, makeGrant } from './builder-mock.js';
 
@@ -15,6 +16,16 @@ export { startMock, FAKE_KEY, makeGrant };
 
 /** TEST ONLY: an `approvals` function that approves every grant. It must never be used outside tests. */
 export const approveAll = (grant) => ({ ok: true, hash: 'test-only' });
+
+/**
+ * TEST ONLY: like approveAll, and it also writes the grant's approval file into config.grants_dir, because the gateway re-checks
+ * that file on every runner-facing call (a revoked grant stops an open run). Deleting the file is how a test revokes.
+ */
+export const approveAllIn = (config) => (grant) => {
+  mkdirSync(config.grants_dir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(config.grants_dir, `${grantHash(grant)}.json`), canonicalize(grant), { mode: 0o600 });
+  return { ok: true, hash: 'test-only' };
+};
 
 /** A fresh temp AGENT_HOME with a valid config pointing provider "mockprov" at `baseUrl`, and a 0600 credential file. */
 export function tempHome({ baseUrl = 'http://127.0.0.1:9/v1', allowed, withCredentials = true, limits = {}, github, githubToken } = {}) {
@@ -43,7 +54,7 @@ export function makeApi({ home, config, priceTable, fetchFn, now, logs = [] } = 
   const table = priceTable ?? loadPriceTable().table;
   const store = createFileLedgerStore(config.ledger_dir, now ? { now } : {});
   const runs = createRunStore(config.runs_dir, now ? { now } : {});
-  const api = createGatewayApi({ config, store, runs, credentials, priceTable: table, approvals: approveAll, transport: fetchFn, now, log: (l) => logs.push(l), makeSink: (id) => createSpendSink(join(config.runs_dir, `${id}.spend.jsonl`), redact) });
+  const api = createGatewayApi({ config, store, runs, credentials, priceTable: table, approvals: approveAllIn(config), transport: fetchFn, now, log: (l) => logs.push(l), makeSink: (id) => createSpendSink(join(config.runs_dir, `${id}.spend.jsonl`), redact) });
   return { api, store, runs, credentials, logs };
 }
 

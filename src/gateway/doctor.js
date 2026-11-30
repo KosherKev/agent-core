@@ -267,10 +267,13 @@ export async function runDoctor({ home = agentHome(), probes, priceFile = DEFAUL
   return { ok: shown.length > 0 && shown.every((c) => c.ok), checks: shown, partial: shown.length < checks.length ? { run: shown.length, of: checks.length } : null, notes };
 }
 
+export const EGRESS_LINE = 'egress: not checked (host firewall, see docs/DEPLOY-egress.md)';
+
 export function formatDoctor({ ok, checks, partial = null, notes = [] }) {
   const lines = checks.map((c) => `${c.ok ? 'PASS' : 'FAIL'} (${c.id}) ${c.name}: ${c.why}${c.ok ? '' : `\n       fix: ${c.fix}`}`);
   for (const n of notes) lines.push('', `NOTE: ${n}`);
   const failedN = checks.filter((c) => !c.ok).length;
+  lines.push('', EGRESS_LINE); // information only: it never affects `ok` or the exit code
   lines.push('', partial ? `doctor: PARTIAL: ${partial.run} of ${partial.of} checks run${failedN ? `; ${failedN} FAILED` : '; the ones run passed, which is NOT a full pass'}` : ok ? 'doctor: all checks passed' : `doctor: ${failedN} check(s) FAILED`);
   return lines.join('\n');
 }
