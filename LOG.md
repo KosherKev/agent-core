@@ -1,6 +1,19 @@
 # LOG
 
 ## 2026-11-30 (Overseer review, dry-run consumer only, M1c)
+## M1b-3c
+- What changed:
+  1. `evaluate`: when `run` fails with `grant_revoked` or `grant_expired`, the other six checks are `ok:false` with detail `skipped: grant_revoked` / `skipped: grant_expired` (revoked named first if both); order, names and eligibility unchanged; other `run` failures leave the other checks as before. `requestMerge` no longer gathers GitHub facts for an expired grant (it already did not for a revoked one), so no GitHub call is made in either case.
+  2. `engines.node` is `>=22` in package.json and the root block of package-lock.json; nothing else touched.
+  3. Docs: docs/gateway.md notes the skipped wording and Node 22 or later. No doc or README stated Node 20 support, so nothing else changed.
+  4. A test pins `engines.node` to `>=22` (and the lock file's root entry).
+- Tests added (test/gateway-m1b3c.test.js): evaluate skip wording for revoked and expired; budget and mode-off leave details as before; requestMerge revoked (logged line, no GitHub request); requestMerge expired (no GitHub request); engines.node.
+- Locked test edits: none.
+- Node versions run: 22.x and 24.x (counts in the report; Node 20 not installed here).
+- Mutation checks: replacing the skip text with the old "no usable push record for this grant" turned the evaluate and both requestMerge tests red. Red-first: on main's src the evaluate, revoked and expired tests fail.
+- Decisions taken where the spec was silent: both flags set names revoked; the expired case previously did call GitHub (facts were gathered), the spec says none is made, so gathering is now skipped when expired.
+- Not done / surprises: the existing expired-grant test only checked the run detail, so the GitHub calls on an expired run had gone unnoticed.
+
 ## M1c-c
 - What changed:
   1. Config: `overseer.runner_vendors` required (non-empty, distinct, `^[a-z0-9][a-z0-9._-]{0,63}$`) whenever an `overseer` section exists; optional `providers.<x>.vendor` (same pattern); a provider's vendor is that field or its key. The frozen config carries `overseer.runner_vendors`, `overseer.vendor` and `providers.<x>.vendor`.
