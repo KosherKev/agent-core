@@ -12,13 +12,13 @@ const ALL = ['run', 'pr', 'up_to_date', 'checks', 'locked_paths', 'risk_tier', '
 async function decide(opts) { const s = await mergeScenario(opts); try { return { r: await s.call('requestMerge', { run_id: 'r1' }), s }; } finally { await s.close(); } }
 const only = (r, ...names) => assert.deepEqual(failed(r).filter((n) => n !== 'overseer'), names, JSON.stringify(r.result?.checks));
 
-test('requestMerge: a healthy PR is eligible but never would_merge; every check is listed; the overseer is not built', async () => {
+test('requestMerge: a healthy PR is eligible but never would_merge; every check is listed; the overseer check reads the recorded review', async () => {
   const { r, s } = await decide();
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(r.result.eligible, true); assert.equal(r.result.would_merge, false); assert.equal(r.result.mode, 'dry_run');
   assert.deepEqual(r.result.checks.map((c) => c.name), ALL);
-  assert.deepEqual(check(r, 'overseer'), { name: 'overseer', ok: false, detail: 'not_built' });
-  assert.deepEqual(failed(r), ['overseer']);
+  assert.deepEqual(check(r, 'overseer'), { name: 'overseer', ok: true, detail: 'approved' });
+  assert.deepEqual(failed(r), []);
   assert.deepEqual(r.result.pr, { number: 7, url: 'https://github.example/acme/widgets/pull/7' });
   // only reads, and only the allowlisted ones, ever reached GitHub; nothing merged
   assert.ok(s.fake.requests.every((q) => q.method === 'GET'));
@@ -215,7 +215,7 @@ for (const [name, ov, klass] of [
 test('requestMerge: every GitHub call failing still returns a full decision (eligible false), not an error', async () => {
   const { r } = await decide({ override: () => ({ status: 500, body: {} }) });
   assert.equal(r.ok, true); assert.equal(r.result.eligible, false); assert.equal(r.result.checks.length, 7);
-  assert.ok(r.result.checks.filter((c) => c.name !== 'run').every((c) => !c.ok));
+  assert.ok(r.result.checks.filter((c) => c.name !== 'run' && c.name !== 'overseer').every((c) => !c.ok));
 });
 test('requestMerge: a wrongly shaped answer (not what GitHub documents) refuses instead of guessing', async () => {
   const w = goodWorld(); w.pr = { number: 7, draft: false };

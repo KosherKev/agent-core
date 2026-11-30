@@ -124,8 +124,8 @@ test('merge:report: one line per decision; marks eligible-but-closed and merged-
     const mk = (state, merged, by) => ({ getPull: async () => ({ state, merged, merged_by: by ? { login: by } : null }) });
     let r = await runReport(s, { github: mk('closed', false) });
     assert.equal(r.code, EXIT.OK); assert.equal(r.out.length, 3, r.out.join('\n'));
-    assert.match(r.out[0], /^r1 +PR #7 +eligible yes +failed: none +closed unmerged +DISAGREE: eligible but the PR was closed unmerged/);
-    assert.match(r.out[1], /eligible no +failed: checks +closed unmerged$/); assert.match(r.out[2], /1 disagreement/);
+    assert.match(r.out[0], /^r1 +PR #7 +eligible yes +failed: none +overseer approved +closed unmerged +DISAGREE: eligible but the PR was closed unmerged/);
+    assert.match(r.out[1], /eligible no +failed: checks +overseer approved +closed unmerged$/); assert.match(r.out[2], /1 disagreement/);
     r = await runReport(s, { github: mk('closed', true, 'kevin') });
     assert.match(r.out[1], /merged by kevin +DISAGREE: merged though not eligible/); assert.doesNotMatch(r.out[0], /DISAGREE/);
     r = await runReport(s, { github: mk('open') }); assert.ok(r.out.every((l) => !/DISAGREE/.test(l)));

@@ -60,9 +60,9 @@ export async function startFakeGithub(world, { override } = {}) {
 }
 
 /** A gateway home pointed at the fake GitHub, with an open run `r1` (grant task t1) and a push record for it, as pushBranch would have left. */
-export async function mergeScenario({ world = goodWorld(), mode = 'dry_run', override, grantOver = {}, rec = {}, noRecord = false, tempOpts = {}, clock } = {}) {
+export async function mergeScenario({ world = goodWorld(), mode = 'dry_run', override, grantOver = {}, rec = {}, noRecord = false, tempOpts = {}, clock, reviewed = true, overseerCfg } = {}) {
   const fake = await startFakeGithub(world, { override });
-  const t = tempHome({ github: { api_base: fake.url, merge_mode: mode, ...tempOpts }, githubToken: TOKEN });
+  const t = tempHome({ github: { api_base: fake.url, merge_mode: mode, ...tempOpts }, githubToken: TOKEN, overseer: overseerCfg });
   const m = makeApi({ ...t, ...(clock ? { now: () => clock.t } : {}) });
   const grant = makeGrant({ task_id: 't1', scope: { repos: [REPO], paths: ['docs/', 'src/'] }, allowed_risk_tiers: ['low', 'medium'], expires_at: FUTURE, ...grantOver });
   let n = 0;
@@ -72,9 +72,12 @@ export async function mergeScenario({ world = goodWorld(), mode = 'dry_run', ove
   const record = { ts: '2026-11-29T00:00:00.000Z', run_id: 'r1', repo: REPO, branch: 'task/t1', head_sha: HEAD, base_sha: TIP, changed_paths: ['docs/a.md'], bundle_sha256: 'f'.repeat(64), ...rec };
   const pushes = join(t.config.runs_dir, 'r1.pushes.jsonl');
   if (!noRecord) { writeFileSync(pushes, `${JSON.stringify(record)}\n`, { mode: 0o600 }); }
+  // an approving review of the pushed head, as requestReview would have recorded it (reviewed:false leaves none)
+  const reviews = join(t.config.runs_dir, 'r1.reviews.jsonl');
+  if (reviewed && !noRecord) writeFileSync(reviews, `${JSON.stringify({ ts: new Date(clock ? clock.t : Date.now()).toISOString(), run_id: 'r1', repo: REPO, branch: 'task/t1', head_sha: record.head_sha, base_sha: record.base_sha, verdict: 'approve', reasons: [], model: 'm', provider: 'ovp' })}\n`, { mode: 0o600 });
   const merges = join(t.config.runs_dir, 'r1.merges.jsonl');
   const lines = () => (existsSync(merges) ? readFileSync(merges, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
-  return { fake, t, m, world, grant, call, merges, pushes, lines, config: t.config, close: () => fake.close() };
+  return { fake, t, m, world, grant, call, merges, pushes, reviews, lines, config: t.config, close: () => fake.close() };
 }
 export const failed = (r) => r.result.checks.filter((c) => !c.ok).map((c) => c.name);
 export const check = (r, name) => r.result.checks.find((c) => c.name === name);
