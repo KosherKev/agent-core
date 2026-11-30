@@ -44,3 +44,4 @@
 /test/gateway-lockpaths-parity.test.js @KosherKev
 /test/gateway-fake-github.js @KosherKev
 /test/gateway-m1b3b.test.js @KosherKev
+/test/gateway-overseer.test.js @KosherKev
