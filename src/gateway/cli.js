@@ -14,7 +14,7 @@ import { createGatewayServer } from './server.js';
 import { resolveGroup } from './sys.js';
 import { checkRealLayout } from './layout.js';
 import { loadGatewayPrices } from './prices.js';
-import { createSpendSink } from '../grant/index.js';
+import { createSpendSink, microToUsd } from '../grant/index.js';
 import { buildReport } from '../ledger/index.js';
 import { request } from './client.js';
 import { DEFAULT_PRICE_FILE } from '../grant/index.js';
@@ -22,6 +22,7 @@ import { makeRedactor } from './credentials.js';
 import { createApprovedGrants, approveGrant, preflightApprove, listApproved, revokeGrant, MAX_GRANT_FILE_BYTES } from './grants.js';
 import { validateGrant } from '../validators.js';
 import { loadRiskTable } from './risk.js';
+import { createOverseerSpend } from './overseer.js';
 import { createGithubClient } from './github.js';
 import { readdirSync } from 'node:fs';
 
@@ -116,6 +117,11 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
         try { const r = await (deps.ping ?? ((sp) => request(sp, 'ping', {}, { timeoutMs: 3000 })))(c.socket_path); pong = r?.ok === true ? r.result : null; } catch { pong = null; }
         const up = pong !== null;
         io.out(`home:    ${home}\nconfig:  valid (version ${c.config_version})\ngateway: ${up ? `reachable, ${pong.version}, up ${pong.uptime_ms} ms` : 'NOT reachable'} (${c.socket_path})\naccess:  ${up ? pong.access : 'unknown (gateway not reachable)'}\nmerge_mode: ${c.github.merge_mode}`);
+        if (c.overseer.provider) {
+          let spent = 'unknown (spend record not readable by this user)';
+          try { spent = `$${microToUsd(createOverseerSpend(c.runs_dir).total())}`; } catch { /* shown as unknown */ }
+          io.out(`overseer: ${c.overseer.provider}/${c.overseer.model}\noverseer spend this month (UTC): ${spent} of $${microToUsd(c.overseer.monthly_cap_micro)} cap`);
+        } else io.out('overseer: not configured (requestReview is refused)');
         if (grantsDirMissing(c.grants_dir, deps.lstat)) io.out(`grants:  the approved-grants directory is MISSING (${c.grants_dir}); every openRun is refused until it exists. Create it as the gateway user: install -d -m 0700 ${c.grants_dir}`);
         if (grantsDirMissing(c.inbox_dir, deps.lstat)) io.out(`inbox:   the pushBranch inbox directory is MISSING (${c.inbox_dir}); every pushBranch is refused until it exists. Create it as the gateway user: install -d -m 0700 ${c.inbox_dir}`);
         io.out(buildReport(c.ledger_dir).lines.join('\n'));
@@ -270,6 +276,8 @@ export async function mergeReportCommand(args, { home, io, deps }) {
   const states = new Map(); let disagreements = 0;
   for (const e of rows) {
     const failed = (Array.isArray(e.checks) ? e.checks : []).filter((c) => c && c.ok === false && c.name !== 'overseer').map((c) => short(c.name, 30));
+    const ovc = (Array.isArray(e.checks) ? e.checks : []).find((c) => c && c.name === 'overseer');
+    const ovOut = ovc ? (ovc.ok === true ? 'approved' : short(ovc.detail ?? 'unknown', 30)) : 'n/a';
     let state = 'state unknown'; let note = '';
     if (Number.isSafeInteger(e.pr) && typeof e.repo === 'string' && gh) {
       const key = `${e.repo}#${e.pr}`;
@@ -279,7 +287,7 @@ export async function mergeReportCommand(args, { home, io, deps }) {
     if (e.eligible === true && state === 'closed unmerged') note = '  DISAGREE: eligible but the PR was closed unmerged';
     if (e.eligible !== true && state.startsWith('merged by')) note = '  DISAGREE: merged though not eligible';
     if (note) disagreements += 1;
-    io.out(redact(`${short(e.run_id, 60)}  PR ${e.pr === null || e.pr === undefined ? '-' : `#${short(e.pr, 12)}`}  eligible ${e.eligible === true ? 'yes' : 'no'}  ${failed.length ? `failed: ${failed.join(', ')}` : 'failed: none'}  ${state}${note}`));
+    io.out(redact(`${short(e.run_id, 60)}  PR ${e.pr === null || e.pr === undefined ? '-' : `#${short(e.pr, 12)}`}  eligible ${e.eligible === true ? 'yes' : 'no'}  ${failed.length ? `failed: ${failed.join(', ')}` : 'failed: none'}  overseer ${ovOut}  ${state}${note}`));
   }
   if (disagreements) io.out(`${disagreements} disagreement(s)`);
   return EXIT.OK;
