@@ -115,6 +115,12 @@ export function evaluate({ mode, run, rec, facts, cfg, riskTable, grant, oversee
   if (!run.budget_ok) why.push('budget_exceeded');
   if (off) why.push(mode === 'off' ? 'merge_mode_off' : 'merge_mode_unknown');
   checks.push(res('run', why.length === 0, why.length ? why.join(', ') : 'open, grant valid, within budget, dry_run'));
+  if (run.grant_revoked || run.grant_expired) {
+    // the real reason is on the `run` check; every other check says it was skipped for that reason, not "no usable push record"
+    const skip = `skipped: ${run.grant_revoked ? 'grant_revoked' : 'grant_expired'}`;
+    for (const n of MERGE_CHECKS.slice(1)) checks.push(res(n, false, skip));
+    return { eligible: false, would_merge: false, mode, checks, pr: null, log: { paths: [], check_runs: [] } };
+  }
   if (off || !rec || !facts) {
     for (const n of MERGE_CHECKS.slice(1, -1)) checks.push(res(n, false, off ? 'skipped: merge mode is not dry_run' : 'no usable push record for this grant'));
     checks.push(res('overseer', overseer.ok === true, overseer.detail));
