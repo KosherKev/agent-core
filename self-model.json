@@ -112,6 +112,10 @@
       "path": "src/gateway/merge.js"
     },
     {
+      "name": "gateway/overseer",
+      "path": "src/gateway/overseer.js"
+    },
+    {
       "name": "gateway/prices",
       "path": "src/gateway/prices.js"
     },

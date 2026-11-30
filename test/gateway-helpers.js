@@ -28,17 +28,18 @@ export const approveAllIn = (config) => (grant) => {
 };
 
 /** A fresh temp AGENT_HOME with a valid config pointing provider "mockprov" at `baseUrl`, and a 0600 credential file. */
-export function tempHome({ baseUrl = 'http://127.0.0.1:9/v1', allowed, withCredentials = true, limits = {}, github, githubToken } = {}) {
+export function tempHome({ baseUrl = 'http://127.0.0.1:9/v1', allowed, withCredentials = true, limits = {}, github, githubToken, overseer, extraProviders = {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'gw-home-'));
   const socketDir = mkdtempSync(join(tmpdir(), 'gw-sock-'));
   chmodSync(socketDir, 0o750); // the layout the gateway demands: group = the test process's own group, mode 750
   const uid = process.getuid();
   const raw = { ...defaultConfig({ gatewayUid: uid, runnerUid: uid, socketDir, runnerGroup: process.getgid() }), ...limits };
-  raw.providers = { mockprov: { base_url: baseUrl } };
+  raw.providers = { mockprov: { base_url: baseUrl }, ...Object.fromEntries(Object.entries(extraProviders).map(([n, v]) => [n, { base_url: v.base_url }])) };
   if (allowed) raw.allowed_peer_uids = allowed;
   if (github) raw.github = github;
+  if (overseer) raw.overseer = overseer;
   writeFileSync(join(home, 'config.json'), JSON.stringify(raw), { mode: 0o600 });
-  if (withCredentials) writeFileSync(join(home, 'credentials.json'), JSON.stringify({ providers: { mockprov: FAKE_KEY }, ...(githubToken ? { github: { token: githubToken } } : {}) }), { mode: 0o600 });
+  if (withCredentials) writeFileSync(join(home, 'credentials.json'), JSON.stringify({ providers: { mockprov: FAKE_KEY, ...Object.fromEntries(Object.entries(extraProviders).map(([n, v]) => [n, v.key])) }, ...(githubToken ? { github: { token: githubToken } } : {}) }), { mode: 0o600 });
   mkdirSync(join(home, 'runs'), { recursive: true, mode: 0o700 });
   mkdirSync(join(home, 'grants'), { recursive: true, mode: 0o700 }); // the approved-grants directory (grants_dir default)
   chmodSync(join(home, 'grants'), 0o700);
