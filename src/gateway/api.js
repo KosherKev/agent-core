@@ -1,4 +1,4 @@
-import { createMeter, GrantError, priceFor } from '../grant/index.js';
+import { createMeter, GrantError, priceFor, callCost } from '../grant/index.js';
 import { LedgerError } from '../ledger/index.js';
 import { validateGrant } from '../validators.js';
 import { priceKey } from './prices.js';
@@ -7,16 +7,18 @@ import { makeRedactor, redactDeep } from './credentials.js';
 import { OUTCOMES, DurabilityError, RunFileTooLarge } from './runs.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { grantHash } from './grants.js';
-import { lstatSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createPusher, PushError } from './push.js';
 import { createGithubClient } from './github.js';
 import { gatherFacts, evaluate, latestPush, recordMerge, buildPrBody, prTitle } from './merge.js';
 import { loadRiskTable } from './risk.js';
+import { buildMessages, parseVerdict, diffText, runnerProviders, recordReview, readReviews, overseerCheck, createOverseerSpend, worstCase, sha256, MAX_TOKENS, MAX_TASK_SPEC_BYTES } from './overseer.js';
+
 
 export const GATEWAY_VERSION = 'm1a.1';
 export const NOT_IMPLEMENTED = 'not implemented in M1a';
-export const METHODS = Object.freeze(['ping', 'openRun', 'endRun', 'reserve', 'settle', 'release', 'modelCall', 'journalAppend', 'journalRead', 'pushBranch', 'openPullRequest', 'requestMerge']);
+export const METHODS = Object.freeze(['ping', 'openRun', 'endRun', 'reserve', 'settle', 'release', 'modelCall', 'journalAppend', 'journalRead', 'pushBranch', 'openPullRequest', 'requestMerge', 'requestReview']);
 
 class RequestError extends Error { constructor(code, message) { super(message); this.name = 'RequestError'; this.code = code; } }
 const bad = (m) => new RequestError('invalid_request', m);
@@ -47,6 +49,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
     if (cache.size <= requestCacheMax) return;
     for (const [k, e] of cache) { if (cache.size <= requestCacheMax) break; if (e.settled) cache.delete(k); }
   };
+  const overseerSpend = createOverseerSpend(config.runs_dir, { now, lock: (fn) => store.lock('overseer-spend', fn) });
   const startedAt = now();
 
   const run = (id) => {
@@ -307,6 +310,81 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         return { result: { pr: pr.number, url, created }, run: r };
       } finally { r.merging = false; r.inflight -= 1; }
     },
+    async requestReview(p) {
+      // The gateway, not the runner, calls the overseer. The runner gets back only the verdict and its reasons; the diff, prompt and raw reply are never stored or returned.
+      const r = liveRun(p.run_id);
+      const ov = config.overseer;
+      if (!ov?.provider || !ov?.model) throw new RequestError('overseer_not_configured', 'the overseer is not configured on this gateway (overseer.provider and overseer.model); refusing');
+      if (r.pushing) throw new RequestError('busy', 'a push is in progress on this run; refusing');
+      if (r.merging) throw new RequestError('busy', 'a pull request, merge request or review is already in progress on this run');
+      const rec = latestPush(config.runs_dir, p.run_id);
+      if (!rec) throw new RequestError('no_push', 'no usable push record exists for this run; push a branch first');
+      if (!r.grant.scope?.repos?.includes(rec.repo) || rec.branch !== `task/${r.grant.task_id}`) throw new RequestError('push_not_allowed', 'the recorded push does not match the grant of this run; refusing');
+      // vendor rule: the overseer must not be the runner's vendor, and the runner's vendor must be knowable
+      let used;
+      try { used = runnerProviders(readFileSync(join(config.runs_dir, `${p.run_id.replace(/:/g, '_')}.spend.jsonl`), 'utf8')); } catch { throw new RequestError('runner_vendor_unknown', 'the providers this run called cannot be determined; refusing'); }
+      if (used.unknown) throw new RequestError('runner_vendor_unknown', 'the providers this run called cannot be determined; refusing');
+      if (used.providers.has(ov.provider)) throw new RequestError('same_vendor', 'the overseer must be a different vendor from the one this run called; refusing');
+      const key = priceKey(ov.provider, ov.model);
+      const price = priceFor(priceTable, key);
+      if (price === null || price === undefined) throw new RequestError('no_price', 'no trusted price for the overseer model; refusing');
+      if (!credentials.get(ov.provider)) throw new RequestError('credential', 'no credential for the overseer provider; refusing');
+      r.merging = true; r.inflight += 1;
+      const ghFail = (e) => new RequestError('github_error', `GitHub request failed: ${typeof e?.kind === 'string' ? e.kind : 'error'}`);
+      try {
+        const owner = rec.repo.split('/')[0];
+        let pulls; try { pulls = await gh.listOpenPulls(rec.repo, owner, rec.branch); } catch (e) { throw ghFail(e); }
+        if (!Array.isArray(pulls)) throw new RequestError('github_error', 'GitHub request failed: bad_shape');
+        if (pulls.length === 0) throw new RequestError('no_pr', 'no open pull request exists for the pushed branch; open one first');
+        if (pulls.length > 1) throw new RequestError('pr_ambiguous', 'more than one open pull request exists for this branch; refusing');
+        let pr; try { pr = await gh.getPull(rec.repo, pulls[0].number); } catch (e) { throw ghFail(e); }
+        if (!Number.isSafeInteger(pr?.number) || typeof pr.base?.sha !== 'string') throw new RequestError('github_error', 'GitHub request failed: bad_shape');
+        if (pr.head?.sha !== rec.head_sha) throw new RequestError('pr_head_mismatch', 'the pull request is not on the pushed head; refusing');
+        const base = { ts: new Date(now()).toISOString(), run_id: p.run_id, repo: rec.repo, branch: rec.branch, head_sha: rec.head_sha, base_sha: pr.base.sha, model: ov.model, provider: ov.provider };
+        const done = (rv, extra = {}) => {
+          const line = { ...base, verdict: rv.verdict, reasons: rv.reasons.map((x) => redact(x)), prompt_sha256: null, diff_sha256: null, input_tokens: 0, output_tokens: 0, cost_micro: 0, ...extra };
+          try { recordReview(config.runs_dir, p.run_id, line); } catch { throw new RequestError('review_log_failed', 'the review could not be recorded; refusing (fail closed)'); }
+          return { result: { verdict: rv.verdict, reasons: line.reasons }, run: r };
+        };
+        const blockNoCall = (reason) => done({ verdict: 'block', reasons: [reason] });
+        // inputs that make a review impossible are a block, recorded without calling the model
+        let taskSpec = null; try { taskSpec = runs.taskSpec(p.run_id); } catch { taskSpec = null; }
+        if (typeof taskSpec !== 'string' || !taskSpec) return blockNoCall('no_task_spec');
+        if (Buffer.byteLength(taskSpec, 'utf8') > MAX_TASK_SPEC_BYTES) return blockNoCall('task_spec_too_large');
+        let cmp; try { cmp = await gh.compare(rec.repo, pr.base.sha, rec.head_sha); } catch (e) { throw ghFail(e); }
+        const files = Array.isArray(cmp?.files) ? cmp.files : null;
+        if (!files || files.length === 0 || files.length >= 300 || !files.every((f) => f && typeof f.filename === 'string' && typeof f.status === 'string' && typeof f.patch === 'string')) return blockNoCall('diff_not_reviewable');
+        const diff = diffText(files.map((f) => ({ path: f.filename, status: f.status, patch: f.patch })));
+        if (Buffer.byteLength(diff, 'utf8') > ov.max_diff_bytes) return blockNoCall('diff_not_reviewable');
+        const delimiter = randomBytes(16).toString('hex');
+        const messages = buildMessages({ delimiter, diff, grant: r.grant, taskSpec });
+        const meta = { prompt_sha256: sha256(JSON.stringify(messages)), diff_sha256: sha256(diff) };
+        const fail = (code, error, message) => {
+          try { recordReview(config.runs_dir, p.run_id, { ...base, ...meta, input_tokens: 0, output_tokens: 0, cost_micro: 0, error }); } catch { /* the caller still gets the error below */ }
+          return new RequestError(code, message);
+        };
+        const worst = worstCase(messages, price);
+        let hold;
+        try { hold = overseerSpend.reserve(worst, ov.monthly_cap_micro); } catch { throw fail('overseer_spend_unreadable', 'spend_unreadable', 'the overseer spend record cannot be read; refusing (fail closed)'); }
+        if (hold.refused) throw fail('overseer_cap_reached', 'cap_reached', 'the monthly overseer spend cap would be exceeded; refusing');
+        let out;
+        try { out = await callProvider({ config, credentials, provider: ov.provider, model: ov.model, messages, maxTokens: MAX_TOKENS, temperature: 0, send: transport, timeoutMs: ov.timeout_ms, maxBytes: config.max_response_bytes }); } catch { overseerSpend.release(hold.id); throw fail('overseer_unavailable', 'provider_error', 'the overseer provider could not be called; no review was made'); }
+        if (out.networkError) { overseerSpend.release(hold.id); throw fail('overseer_unavailable', 'unreachable_or_timeout', 'the overseer provider was unreachable or timed out; no review was made'); }
+        if (!out.ok) {
+          overseerSpend.release(hold.id);
+          if (out.status === 429) throw fail('overseer_rate_limited', 'rate_limited', 'the overseer provider is rate limiting; no review was made');
+          throw fail('overseer_unavailable', `http_${out.status}`, `the overseer provider answered HTTP ${out.status}; no review was made`);
+        }
+        const u = out.json?.usage ?? {};
+        const inTok = Number.isSafeInteger(u.prompt_tokens) && u.prompt_tokens >= 0 ? u.prompt_tokens : null;
+        const outTok = Number.isSafeInteger(u.completion_tokens) && u.completion_tokens >= 0 ? u.completion_tokens : null;
+        const cost = inTok !== null && outTok !== null ? callCost(inTok, outTok, price) : worst; // unknown usage settles at the worst case
+        overseerSpend.settle(hold.id, cost);
+        const reply = out.json?.choices?.[0]?.message?.content;
+        const rv = parseVerdict(typeof reply === 'string' ? reply : null);
+        return done(rv, { ...meta, input_tokens: inTok ?? 0, output_tokens: outTok ?? 0, cost_micro: cost });
+      } finally { r.merging = false; r.inflight -= 1; }
+    },
     async requestMerge(p) {
       // A DECISION only: this gateway never calls a merge endpoint. Every fact is read from GitHub by the gateway; nothing comes from the caller but the run id.
       const r = run(p.run_id);
@@ -320,7 +398,8 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         const run0 = { open: true, grant_revoked: !approved, grant_expired: !(Date.parse(r.grant.expires_at) > now()), budget_ok: b.settled_micro + b.reserved_micro <= b.budget_micro && b.tool_calls <= b.max_tool_calls };
         const repoOk = rec && r.grant.scope?.repos?.includes(rec.repo) && rec.branch === `task/${r.grant.task_id}`;
         const facts = mode === 'dry_run' && repoOk && approved ? await gatherFacts({ gh, rec }) : null;
-        const d = evaluate({ mode, run: run0, rec: repoOk ? rec : null, facts, cfg: config.github, riskTable: risk, grant: r.grant });
+        const ov = overseerCheck({ rec: repoOk ? rec : null, reviews: readReviews(config.runs_dir, p.run_id), now: now(), ttlSeconds: config.overseer.review_ttl_seconds });
+        const d = evaluate({ mode, run: run0, rec: repoOk ? rec : null, facts, cfg: config.github, riskTable: risk, grant: r.grant, overseer: ov });
         const entry = { ts: new Date(now()).toISOString(), kind: 'requestMerge', run_id: p.run_id, mode, repo: rec?.repo ?? null, branch: rec?.branch ?? null, pr: d.pr?.number ?? null, head_sha: rec?.head_sha ?? null, base_sha: rec?.base_sha ?? null,
           pr_head_sha: facts && !facts.pr?.error ? facts.pr.head?.sha ?? null : null, pr_base_sha: facts && !facts.pr?.error ? facts.pr.base?.sha ?? null : null, default_tip: facts && typeof facts.tip === 'string' ? facts.tip : null, mergeable_state: facts && !facts.pr?.error ? facts.pr.mergeable_state ?? null : null,
           check_runs: d.log.check_runs, paths: d.log.paths, checks: d.checks, eligible: d.eligible, would_merge: d.would_merge };
