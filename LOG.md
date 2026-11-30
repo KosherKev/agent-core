@@ -1,6 +1,21 @@
 # LOG
 
 ## 2026-11-30 (Overseer review, dry-run consumer only, M1c)
+## M1c-b
+- What changed:
+  1. `agent grant approve <file> --spec <file>`: the spec is validated first (regular file, no symlink, 1..20000 bytes, UTF-8, no NUL); the prompt shows its bytes and sha256 prefix; `<hash>.spec.md` is written (temp, fsync, rename, 0600) before the approval; replacing a stored spec shows old and new prefixes; without `--spec` nothing is written or removed.
+  2. `grant list` shows `spec <sha16> <bytes>`, `no spec` or `orphan spec`; `grant revoke` removes the spec too (best effort, the approval error still reported).
+  3. `readGrantSpec` in overseer.js: path from the run's grant hash only; lstat regular file, gateway uid, no group/other write bit, size 1..20000, O_NOFOLLOW read, UTF-8, no NUL. Missing is `no_task_spec`, any other doubt `task_spec_unsafe`. The run-record `task_spec` reader (`runs.taskSpec`) is removed; `task_spec_too_large` is now `task_spec_unsafe`.
+  4. Review lines carry `spec_sha256` (null when there was no readable spec); the text is never stored.
+  5. `overseerCheck` takes the current spec and returns `spec_changed` when the hash differs or the spec is missing or unsafe.
+  6. docs/overseer.md hand step 4, fail-closed table, record; docs/gateway.md grant commands and check 7.
+- Tests added: test/gateway-grant-spec.test.js (6); in gateway-overseer.test.js: readGrantSpec cases, unsafe spec blocks without a call, spec only in the user block and spec_sha256 in the line, spec_changed/restore/delete, overseerCheck unit, run-record spec ignored, old approval still valid.
+- Locked test edits: gateway-overseer.test.js (spec now comes from the grants dir; line key list gains spec_sha256; overseerCheck unit passes a spec; new tests), gateway-helpers.js (`writeSpecFor`), gateway-fake-github.js (`mergeScenario` writes a spec and puts spec_sha256 on its approving review; option `specText`), gateway-grants.test.js (list lines no longer end with `expired no|yes`; USAGE string). gateway-merge.test.js unchanged.
+- Node versions run: 22.23.5 and 24.22.3, 999 tests each, 0 fail (Node 20 not installed here).
+- Mutation checks: removing the `spec_sha256` comparison failed the spec_changed test and the overseerCheck unit; removing the uid and mode checks failed the readGrantSpec, unsafe-spec and spec_changed tests; removing only the lstat symlink check stayed green because the O_NOFOLLOW open refuses a symlink too, and removing both turned the readGrantSpec test red.
+- Decisions taken where the spec was silent: group read is allowed on the spec file (only group/other write is refused); a `.spec.md` is only listed (never deleted) when orphaned; `--spec` on an already approved grant with the same spec prints "already approved"; a failed spec write aborts before the approval; the spec sha256 is over the raw bytes.
+- Not done / surprises: the approval written before the spec (spec first) can leave an orphan spec if the approval write fails; it is visible in `grant list`. Linux ownership/mode proof under the real gateway uid is still to do.
+
 ## M1c
 - Branch: task/m1c-overseer-review-dry-run-consumer-only, based on origin/main 1c10909. Pushed tip: see the task summary.
 - What changed: (1) new locked src/gateway/overseer.js and `requestReview` (METHODS now 13) with the preconditions as distinct codes. (2) input from the compare API files (path, status, patch), block `diff_not_reviewable` / `no_task_spec` / `task_spec_too_large` without a model call. (3) fixed system prompt in overseer.js; diff, grant scope and task spec only in the user message in per-call-delimiter blocks; temperature 0 (new optional `temperature` argument in proxy.js callProvider); no tools. (4) strict `parseVerdict`. (5) config `overseer` section, `same_vendor` and `runner_vendor_unknown` from the run's spend log. (6) price via `provider|model` in the price table (`no_price`), monthly cap in `<runs_dir>/overseer-spend.jsonl`, reserve then settle, release on error. (7) `<run_id>.reviews.jsonl` 0600, no diff, prompt or reply stored. (8) requestMerge `overseer` check (not_reviewed, blocked, expired, unavailable); `eligible` requires it; `would_merge` false; merge:report column. (9) errors recorded as lines with no verdict, distinct codes, no retry. (10) docs/overseer.md, docs/gateway.md, `agent status` lines.
