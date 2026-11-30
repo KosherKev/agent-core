@@ -43,7 +43,7 @@ export function tempHome({ baseUrl = 'http://127.0.0.1:9/v1', allowed, withCrede
   chmodSync(socketDir, 0o750); // the layout the gateway demands: group = the test process's own group, mode 750
   const uid = process.getuid();
   const raw = { ...defaultConfig({ gatewayUid: uid, runnerUid: uid, socketDir, runnerGroup: process.getgid() }), ...limits };
-  raw.providers = { mockprov: { base_url: baseUrl }, ...Object.fromEntries(Object.entries(extraProviders).map(([n, v]) => [n, { base_url: v.base_url }])) };
+  raw.providers = { mockprov: { base_url: baseUrl }, ...Object.fromEntries(Object.entries(extraProviders).map(([n, v]) => [n, { base_url: v.base_url, ...(v.vendor ? { vendor: v.vendor } : {}) }])) };
   if (allowed) raw.allowed_peer_uids = allowed;
   if (github) raw.github = github;
   if (overseer) raw.overseer = overseer;

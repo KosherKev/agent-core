@@ -127,7 +127,7 @@ test('endRun while a push or merge call is in flight says so, and does not menti
     const slow = s.call('openPullRequest', { run_id: 'r1' });
     await new Promise((r) => setTimeout(r, 80));
     const e = await s.call('endRun', { run_id: 'r1', outcome: 'ok' });
-    assert.equal(code(e), 'busy'); assert.equal(e.error.message, 'a push or merge call is still in flight; try again'); assert.ok(!/model/i.test(e.error.message));
+    assert.equal(code(e), 'busy'); assert.equal(e.error.message, 'a push, merge or review call is still in flight; try again'); assert.ok(!/model/i.test(e.error.message));
     await slow;
   } finally { await s.close(); }
 });
