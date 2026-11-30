@@ -55,6 +55,14 @@ export function createGatewayServer({ api, config, getPeerUid, log = () => {}, c
       arm();
       socket.setEncoding('utf8');
       socket.on('error', () => socket.destroy());
+      let tooLarge = false;
+      // One log line (no payload, no peer data), a best-effort error reply if the socket is still writable, then the connection is closed. Later chunks are ignored.
+      const refuseLarge = () => {
+        if (tooLarge) return; tooLarge = true; buf = ''; stopReadTimer();
+        log('request_too_large');
+        if (socket.writable && !socket.destroyed) { try { socket.end(JSON.stringify({ id: null, ok: false, error: { code: 'request_too_large' } }) + '\n', () => socket.destroy()); } catch { socket.destroy(); } } else socket.destroy();
+        socket.pause(); // nothing more is read, so nothing more is buffered
+      };
       const send = (res) => { if (!socket.destroyed) socket.write(JSON.stringify(res) + '\n'); };
       const serve = (line) => {
         st.inFlight = true; socket.setTimeout(0); stopReadTimer();
@@ -69,11 +77,12 @@ export function createGatewayServer({ api, config, getPeerUid, log = () => {}, c
         });
       };
       socket.on('data', (chunk) => {
+        if (tooLarge) return;
         buf += chunk;
         let nl;
         while ((nl = buf.indexOf('\n')) >= 0) {
           const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
-          if (byteLen(line) > maxRequestBytes) { socket.destroy(); return; }
+          if (byteLen(line) > maxRequestBytes) { refuseLarge(); return; }
           if (st.inFlight) {
             let id = null; try { const q = JSON.parse(line); id = q?.id ?? null; } catch { /* no id */ }
             send({ id, ok: false, error: { code: 'busy', message: 'a request is already in flight on this connection; wait for its response' } });
@@ -85,7 +94,7 @@ export function createGatewayServer({ api, config, getPeerUid, log = () => {}, c
           }
           serve(line);
         }
-        if (byteLen(buf) > maxRequestBytes) { socket.destroy(); return; }
+        if (byteLen(buf) > maxRequestBytes) { refuseLarge(); return; }
         watchRead();
       });
       socket.resume();
