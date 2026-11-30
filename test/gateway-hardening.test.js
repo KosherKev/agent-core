@@ -15,7 +15,7 @@ import { FAKE_KEY } from './builder-mock.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const msgs = [{ role: 'user', content: 'hello' }];
-const until = async (f, ms = 5000) => { const t0 = Date.now(); while (!f()) { if (Date.now() - t0 > ms) throw new Error('timed out waiting'); await new Promise((r) => setTimeout(r, 15)); } };
+const until = async (f, ms = 5000) => { const t0 = performance.now(); while (!f()) { if (performance.now() - t0 > ms) throw new Error('timed out waiting'); await new Promise((r) => setTimeout(r, 15)); } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---- provider response cap ----

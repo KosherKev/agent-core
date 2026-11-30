@@ -123,6 +123,9 @@ export function readGrantSpec({ grantsDir, grant, stat = lstatSync, getuid = () 
   } catch { return unsafe; }
 }
 
+/** How far a stored review timestamp may lie in the future (clock jitter) before the review counts as expired. Fixed in code, not config. */
+export const FUTURE_TOLERANCE_MS = 5000;
+
 /** The `overseer` check of requestMerge: ok only for an unexpired approval of exactly this head sha made against the spec as it stands now. `spec` is readGrantSpec's result. */
 export function overseerCheck({ rec, reviews, now, ttlSeconds, spec }) {
   if (!rec) return { ok: false, detail: 'not_reviewed' };
@@ -131,8 +134,11 @@ export function overseerCheck({ rec, reviews, now, ttlSeconds, spec }) {
   if (!last) return { ok: false, detail: 'not_reviewed' };
   if (last.error !== undefined && last.error !== null) return { ok: false, detail: 'unavailable' };
   if (last.verdict !== 'approve') return { ok: false, detail: last.verdict === 'block' ? 'blocked' : 'unavailable' };
-  const age = now - Date.parse(last.ts);
-  if (!Number.isFinite(age) || age < 0 || age > ttlSeconds * 1000) return { ok: false, detail: 'expired' };
+  // a review dated in the future beyond the tolerance (a clock stepped back, or a forged ts) is expired, never young; within it the age counts as 0
+  const raw = now - Date.parse(last.ts);
+  if (!Number.isFinite(raw) || raw < -FUTURE_TOLERANCE_MS) return { ok: false, detail: 'expired' };
+  const age = Math.max(0, raw);
+  if (age > ttlSeconds * 1000) return { ok: false, detail: 'expired' };
   if (!spec || spec.ok !== true || last.spec_sha256 !== spec.sha256) return { ok: false, detail: 'spec_changed' };
   return { ok: true, detail: 'approved' };
 }

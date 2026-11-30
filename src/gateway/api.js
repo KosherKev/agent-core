@@ -270,6 +270,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       // Authorised by the grant bound to an OPEN run, never by who is calling (there is no caller identity). It spends no budget and is not a metered tool call.
       const r = liveRun(p.run_id);
       if (r.reviewing) throw new RequestError('busy', 'a review is in progress on this run; refusing');
+      if (r.merging) throw new RequestError('busy', 'a pull request or merge request is in progress on this run; refusing');
       if (r.pushing) throw new RequestError('busy', 'a push is already in progress on this run');
       r.pushing = true; r.inflight += 1;
       try {
@@ -285,6 +286,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
     async openPullRequest(p) {
       // The gateway opens the PR for the branch it pushed, with its own token. Nothing the runner sends reaches GitHub: the title and body are built here from recorded facts.
       const r = liveRun(p.run_id);
+      if (r.pushing) throw new RequestError('busy', 'a push is in progress on this run; refusing');
       if (config.github.merge_mode === 'off') throw new RequestError('merge_off', 'pull requests and merges are switched off on this gateway (github.merge_mode is off); refusing');
       if (Date.parse(r.grant.expires_at) <= now()) throw new RequestError('grant_expired', 'the grant for this run has expired; refusing');
       const rec = latestPush(config.runs_dir, p.run_id);

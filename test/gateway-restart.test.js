@@ -9,7 +9,7 @@ import { createGatewayServer } from '../src/gateway/server.js';
 
 const msgs = [{ role: 'user', content: 'hello' }];
 const call = (api, method, params) => api.handle({ id: 1, method, params });
-const until = async (f, ms = 3000) => { const t0 = Date.now(); while (!f()) { if (Date.now() - t0 > ms) throw new Error('timed out waiting'); await new Promise((r) => setTimeout(r, 10)); } };
+const until = async (f, ms = 3000) => { const t0 = performance.now(); while (!f()) { if (performance.now() - t0 > ms) throw new Error('timed out waiting'); await new Promise((r) => setTimeout(r, 10)); } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function ledgerCounts(dir) {
   const text = readdirSync(dir).filter((n) => n.endsWith('.jsonl')).map((n) => readFileSync(join(dir, n), 'utf8')).join('\n');
@@ -172,9 +172,9 @@ test('shutdown deadline: a detached call still running at shutdown_grace_ms stay
     c.write(JSON.stringify({ id: 1, method: 'modelCall', params: { ...paid, request_id: 'q1' } }) + '\n');
     await until(() => prov.hits.length === 1);
     c.destroy();
-    const t0 = Date.now();
+    const t0 = performance.now();
     await gw.stop();
-    const took = Date.now() - t0;
+    const took = performance.now() - t0;
     assert.ok(took >= 250 && took < 2500, `took ${took} ms`);
     assert.deepEqual(ledgerCounts(a1.store.dir), { reserve: 1, settle: 0 });
     assert.equal(a1.runs.findRequest('r1', 'q1').pending, true);

@@ -27,7 +27,7 @@ async function slowProvider() {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   return { url: `http://127.0.0.1:${server.address().port}/v1`, hits, release: () => waiting.splice(0).forEach((f) => f()), close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }) };
 }
-const until = async (f, ms = 3000) => { const t0 = Date.now(); while (!f()) { if (Date.now() - t0 > ms) throw new Error('timed out waiting'); await new Promise((r) => setTimeout(r, 10)); } };
+const until = async (f, ms = 3000) => { const t0 = performance.now(); while (!f()) { if (performance.now() - t0 > ms) throw new Error('timed out waiting'); await new Promise((r) => setTimeout(r, 10)); } };
 
 async function setup({ priceTable, idleMs } = {}) {
   const prov = await slowProvider();
@@ -129,8 +129,9 @@ test('an idle connection with nothing in flight is closed after the idle timeout
   const s = await setup({ idleMs: 80 });
   try {
     const c = net.connect(s.sock);
-    const t0 = Date.now();
+    const t0 = performance.now();
     await new Promise((r) => { c.on('close', r); c.on('error', r); });
-    assert.ok(Date.now() - t0 >= 60 && Date.now() - t0 < 2000, `closed after ${Date.now() - t0}ms`);
+    const took = performance.now() - t0; // monotonic: a stepped wall clock cannot make this negative
+    assert.ok(took >= 60 && took < 2000, `closed after ${took}ms`);
   } finally { await s.close(); }
 });

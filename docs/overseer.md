@@ -40,6 +40,7 @@ A review is only meaningful for one head sha. It is recorded against the pushed 
 | the run's spend file is empty | reviewed (the declaration is the control) |
 | the run's providers cannot be determined from its spend log | `runner_vendor_unknown` |
 | no price for `provider|model` in the price table | `no_price` |
+| a review dated in the future by more than 5 seconds (a clock stepped back, or a forged `ts`; fixed in code) | `requestMerge` overseer check `expired`; up to 5 s ahead counts as age 0 |
 | `requestMerge`, latest review for the pushed head | `not_reviewed`, `blocked`, `expired`, `unavailable`, or ok `approved`. Only ok lets `eligible` be true |
 
 The latest line for the head wins, so an error after an approval makes the check `unavailable`.

@@ -15,7 +15,7 @@ import { validateConfig } from '../src/gateway/config.js';
 
 const msgs = [{ role: 'user', content: 'hello' }];
 const call = (api, method, params) => api.handle({ id: 1, method, params });
-const until = async (f, ms = 3000) => { const t0 = Date.now(); while (!f()) { if (Date.now() - t0 > ms) throw new Error('timed out waiting'); await new Promise((r) => setTimeout(r, 10)); } };
+const until = async (f, ms = 3000) => { const t0 = performance.now(); while (!f()) { if (performance.now() - t0 > ms) throw new Error('timed out waiting'); await new Promise((r) => setTimeout(r, 10)); } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function ledgerCounts(dir) {
   const text = readdirSync(dir).filter((n) => n.endsWith('.jsonl')).map((n) => readFileSync(join(dir, n), 'utf8')).join('\n');
@@ -77,9 +77,9 @@ test('discovery file: owner, group, mode and contents; its instance_id is the on
 test('shutdown with no connections exits promptly and removes the pid file, the socket and the discovery file', async () => {
   const s = await setup();
   assert.ok(existsSync(s.config.pid_file) && existsSync(s.config.socket_path));
-  const t0 = Date.now();
+  const t0 = performance.now();
   await s.gw.stop();
-  assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0} ms`);
+  assert.ok(performance.now() - t0 < 1000, `took ${performance.now() - t0} ms`);
   assert.equal(existsSync(s.config.pid_file), false); assert.equal(existsSync(s.config.socket_path), false); assert.equal(existsSync(discoveryPath(s.config.socket_dir)), false);
   await s.prov.close();
 });
@@ -92,13 +92,13 @@ test('shutdown drops idle connections at once but lets an in-flight call finish 
     await new Promise((r) => idle.once('connect', r));
     const busy = await rawCall(s.sock, { ...paid, model: FREE_MODEL, request_id: 'q1' });
     await until(() => s.prov.hits.length === 1);
-    const t0 = Date.now(); let stopped = false;
+    const t0 = performance.now(); let stopped = false;
     const stopping = s.gw.stop().then(() => { stopped = true; });
     await until(() => idleClosed); assert.equal(stopped, false, 'still waiting for the in-flight call');
     await sleep(100); assert.equal(stopped, false);
     s.prov.release();
     await stopping;
-    assert.ok(Date.now() - t0 < 3000);
+    assert.ok(performance.now() - t0 < 3000);
     const reply = JSON.parse(busy.text.trim());
     assert.equal(reply.ok, true); assert.equal(reply.result.message.content, 'answer');
     assert.equal(existsSync(s.config.socket_path), false);
@@ -113,9 +113,9 @@ test('a stuck call is destroyed at the grace limit; its reservation stays in the
     const before = s.store.read(grant).remaining_micro;
     const stuck = await rawCall(s.sock, { ...paid, request_id: 'q1' });
     await until(() => s.prov.hits.length === 1);
-    const t0 = Date.now();
+    const t0 = performance.now();
     await s.gw.stop();
-    const took = Date.now() - t0;
+    const took = performance.now() - t0;
     assert.ok(took >= 250 && took < 2500, `took ${took} ms`);
     await until(() => stuck.closed);
     assert.equal(stuck.text, '', 'no answer was delivered to the cut-off client');
@@ -141,9 +141,9 @@ test('a second stop (second signal) destroys everything and returns at once', as
     await until(() => s.prov.hits.length === 1);
     let first = false; const graceful = s.gw.stop().then(() => { first = true; });
     await sleep(100); assert.equal(first, false);
-    const t0 = Date.now();
+    const t0 = performance.now();
     await s.gw.stop({ force: true });
-    assert.ok(Date.now() - t0 < 500);
+    assert.ok(performance.now() - t0 < 500);
     await graceful; assert.equal(first, true);
     await until(() => stuck.closed);
     assert.equal(existsSync(s.config.socket_path), false); assert.equal(existsSync(s.config.pid_file), false); assert.equal(existsSync(discoveryPath(s.config.socket_dir)), false);
@@ -185,10 +185,10 @@ test('a slow-drip client is destroyed at request_read_timeout_ms; the idle timeo
   try {
     const c = net.connect(s.sock); c.on('error', () => {}); let closed = false; c.on('close', () => { closed = true; });
     await new Promise((r) => c.once('connect', r));
-    const t0 = Date.now();
+    const t0 = performance.now();
     const drip = setInterval(() => { if (!c.destroyed) c.write('x'); }, 50);
     await until(() => closed, 3000); clearInterval(drip);
-    const took = Date.now() - t0;
+    const took = performance.now() - t0;
     assert.ok(took >= 200 && took < 1500, `took ${took} ms`);
   } finally { await s.close(); }
 });
