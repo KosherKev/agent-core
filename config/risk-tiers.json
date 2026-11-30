@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "default": "high",
+  "rules": [
+    { "prefix": "docs/", "tier": "low" },
+    { "prefix": "LOG.md", "tier": "low" },
+    { "prefix": "README.md", "tier": "low" },
+    { "prefix": "src/", "tier": "medium" },
+    { "prefix": "test/", "tier": "medium" }
+  ]
+}
