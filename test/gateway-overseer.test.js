@@ -29,9 +29,9 @@ function patchWorld(patch = '@@ -0,0 +1 @@\n+hello\n') {
 }
 
 /** A gateway with an open run r1, a push record, a task spec, a fake GitHub and a fake overseer provider (a local mock). */
-async function scenario({ world = patchWorld(), overseer = { ...OV }, handler, priceTable = PRICES, taskSpec = 'Write docs/a.md saying hello.', runnerProvider = 'mockprov', clock, pusher, key = OVKEY, extra = {}, cfgPatch, mockFactory } = {}) {
+async function scenario({ world = patchWorld(), overseer = { ...OV }, handler, priceTable = PRICES, taskSpec = 'Write docs/a.md saying hello.', runnerProvider = 'mockprov', clock, pusher, key = OVKEY, extra = {}, cfgPatch, mockFactory, ghOverride } = {}) {
   const mock = await (mockFactory ?? startMock)(handler ?? (() => chatOk(verdictReply(), { prompt_tokens: 1000, completion_tokens: 20 })));
-  const fake = await startFakeGithub(world);
+  const fake = await startFakeGithub(world, ghOverride ? { override: ghOverride } : undefined);
   const t = tempHome({ github: { api_base: fake.url, merge_mode: 'dry_run' }, githubToken: TOKEN, overseer: overseer ?? undefined, extraProviders: { ovp: { base_url: mock.url, key, ...(extra.ovpVendor ? { vendor: extra.ovpVendor } : {}) }, ...(extra.providers ?? {}) } });
   if (cfgPatch) t.config = cfgPatch(t.config);
   const now = clock ? () => clock.t : undefined;
@@ -382,7 +382,8 @@ test('spec text reaches the model only in the delimited user block; the review l
 });
 
 test('a review is stale once the spec changes: spec_changed; restoring the same spec is ok again; deleting it is not ok', async () => {
-  const s = await scenario({ taskSpec: 'spec A' });
+  const clock = { t: Date.now() }; // injected: the wall clock cannot step between the review and the checks
+  const s = await scenario({ taskSpec: 'spec A', clock });
   try {
     assert.equal((await review(s)).ok, true);
     assert.deepEqual(check(await merge(s), 'overseer'), { name: 'overseer', ok: true, detail: 'approved' });
@@ -435,6 +436,7 @@ test('an approval made before this change (no spec) still validates; openRun and
 
 // ---------- M1c-c: declared runner vendors, review/push exclusion ----------
 import { createServer } from 'node:http';
+import { FUTURE_TOLERANCE_MS } from '../src/gateway/overseer.js';
 
 /** A fake provider whose reply is held until release(): deterministic overlap with a review in flight. */
 async function startHeldMock() {
@@ -536,4 +538,80 @@ test('while a review is in flight pushBranch and openPullRequest are busy, endRu
     const after = await s.call('pushBranch', { run_id: 'r1', repo: REPO, branch: 'task/t1', bundle_b64: 'AA==' });
     assert.notEqual(code(after), 'busy', JSON.stringify(after)); assert.equal(pushes, 1);
   } finally { s.mock.release(); await s.close(); }
+});
+
+// ---------- M1b-3d: clock steps, future-dated reviews, config messages, PR/push exclusion ----------
+test('ROOT CAUSE of the flaky spec_changed test: a wall clock stepped back between the review and the check made the age negative, which the old code called expired', async () => {
+  const clock = { t: Date.parse('2026-11-30T12:00:00Z') };
+  const s = await scenario({ clock });
+  try {
+    assert.equal((await review(s)).ok, true);
+    assert.equal(lastLine(s).ts, '2026-11-30T12:00:00.000Z', 'the stub is the clock the gateway reads');
+    clock.t -= 1000; // an NTP step of one second
+    assert.deepEqual(check(await merge(s), 'overseer'), { name: 'overseer', ok: true, detail: 'approved' });
+  } finally { await s.close(); }
+});
+
+test('clock steps of 1 s and 1 h, backward and forward, between the review and the check', async () => {
+  const cases = [[-1000, true], [1000, true], [-3_600_000, false], [3_600_000, true], [3_600_001, false]];
+  for (const [step, ok] of cases) {
+    const clock = { t: Date.parse('2026-11-30T12:00:00Z') };
+    const s = await scenario({ clock });
+    try {
+      assert.equal((await review(s)).ok, true);
+      const before = clock.t; clock.t += step;
+      assert.equal(new Date(clock.t).getTime() - new Date(before).getTime(), step, 'the stub stepped');
+      const o = check(await merge(s), 'overseer');
+      assert.equal(o.ok, ok, `step ${step}: ${JSON.stringify(o)}`); if (!ok) assert.equal(o.detail, 'expired');
+    } finally { await s.close(); }
+  }
+});
+
+test('overseerCheck: a review dated 1 s ahead is age 0 (ok), 10 s ahead is expired, the tolerance edge is ok, an old review still expires at the TTL', () => {
+  const NOW = Date.parse('2026-11-30T12:00:00Z'); const spec = { ok: true, sha256: 'a'.repeat(64) };
+  const at = (offsetMs) => overseerCheck({ rec: { head_sha: 'h' }, reviews: [{ ts: new Date(NOW + offsetMs).toISOString(), head_sha: 'h', verdict: 'approve', spec_sha256: spec.sha256 }], now: NOW, ttlSeconds: 3600, spec });
+  assert.equal(FUTURE_TOLERANCE_MS, 5000);
+  assert.deepEqual(at(1000), { ok: true, detail: 'approved' });
+  assert.deepEqual(at(5000), { ok: true, detail: 'approved' });
+  assert.deepEqual(at(5001), { ok: false, detail: 'expired' });
+  assert.deepEqual(at(10_000), { ok: false, detail: 'expired' });
+  assert.deepEqual(at(3_600_000 * 5), { ok: false, detail: 'expired' }, 'a far-future ts must not extend the TTL');
+  assert.deepEqual(at(-3_600_000), { ok: true, detail: 'approved' }); assert.deepEqual(at(-3_600_001), { ok: false, detail: 'expired' });
+});
+
+test('config: each runner_vendors mistake has its own message starting "config invalid: overseer.runner_vendors"; no value is echoed', () => {
+  const home = tempHome().home;
+  const base = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'));
+  const msg = (rv) => validateConfig({ ...base, overseer: { provider: 'mockprov', model: 'm', ...(rv === undefined ? {} : { runner_vendors: rv }) } }, home).errors.filter((e) => e.includes('runner_vendors'));
+  assert.deepEqual(msg(undefined), ['config invalid: overseer.runner_vendors is required']);
+  assert.deepEqual(msg('anthropic'), ['config invalid: overseer.runner_vendors must be an array']);
+  assert.deepEqual(msg([]), ['config invalid: overseer.runner_vendors must not be empty']);
+  assert.deepEqual(msg(['ok', 'Bad Value']), ['config invalid: overseer.runner_vendors entry 1 must match ^[a-z0-9][a-z0-9._-]{0,63}$']);
+  assert.deepEqual(msg([5]), ['config invalid: overseer.runner_vendors entry 0 must match ^[a-z0-9][a-z0-9._-]{0,63}$']);
+  assert.deepEqual(msg(['a', 'b', 'a']), ['config invalid: overseer.runner_vendors contains a duplicate entry']);
+  const SECRET = 'sk-SECRET-pasted-by-mistake';
+  for (const rv of [[SECRET], [SECRET, SECRET], SECRET, { k: SECRET }]) assert.ok(!JSON.stringify(validateConfig({ ...base, overseer: { provider: 'mockprov', model: 'm', runner_vendors: rv } }, home).errors).includes('SECRET'));
+});
+
+test('openPullRequest is busy while a push is in flight; it works after; a push during a held openPullRequest is still busy', async () => {
+  let release; let pushes = 0;
+  const pusher = { push: () => new Promise((res) => { pushes += 1; release = () => res({ head_sha: HEAD, base_sha: TIP, changed_paths: [], bundle_sha256: 'f'.repeat(64), locked_paths_touched: [] }); }), record() {} };
+  let hold = false; let held; const gate = new Promise((r) => { held = r; });
+  const s = await scenario({ pusher, ghOverride: (req, url) => (hold && url.pathname.endsWith('/pulls') && req.method === 'GET' ? { body: [], delay: 400 } : undefined) });
+  try {
+    const pushing = s.call('pushBranch', { run_id: 'r1', repo: REPO, branch: 'task/t1', bundle_b64: 'AA==' });
+    await until(() => pushes === 1);
+    const busy = await s.call('openPullRequest', { run_id: 'r1' });
+    assert.equal(code(busy), 'busy'); assert.equal(busy.error.message, 'a push is in progress on this run; refusing');
+    release(); assert.equal((await pushing).ok, true);
+    hold = true; held();
+    const slow = s.call('openPullRequest', { run_id: 'r1' });
+    await new Promise((r) => setTimeout(r, 100));
+    const p2 = await s.call('pushBranch', { run_id: 'r1', repo: REPO, branch: 'task/t1', bundle_b64: 'AA==' });
+    assert.equal(code(p2), 'busy');
+    await slow; await gate;
+    hold = false;
+    const after = await s.call('openPullRequest', { run_id: 'r1' });
+    assert.notEqual(code(after), 'busy', JSON.stringify(after));
+  } finally { await s.close(); }
 });

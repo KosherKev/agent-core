@@ -116,9 +116,9 @@ test('ledger: a lock timeout refuses', () => {
   const r = l.openRun(grant(), 'run-1');
   const lock = join(dir, `${files(dir)[0]}.lock`);
   mkdirSync(lock); writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, at_ms: Date.now() })); // a live holder: this process
-  const t0 = Date.now();
+  const t0 = performance.now();
   assert.throws(() => r.reserve({ micro: 1 }), /lock timeout/);
-  assert.ok(Date.now() - t0 < 3000, 'the wait is bounded');
+  assert.ok(performance.now() - t0 < 3000, 'the wait is bounded');
   assert.equal(lines(dir).length, 1, 'nothing was appended');
 });
 
@@ -286,9 +286,9 @@ test('ledger operator errors: a lock with a missing, corrupt, unreadable or malf
   };
   for (const [name, make] of Object.entries(cases)) {
     mkdirSync(lock); make();
-    const t0 = Date.now();
+    const t0 = performance.now();
     assert.throws(() => r.reserve({ micro: 1 }), (e) => e instanceof LedgerError && e.message.includes(lock) && e.message.includes(`rm -r '${lock}'`) && /NOT broken automatically/.test(e.message), name);
-    assert.ok(Date.now() - t0 < 2000, `${name}: refuses promptly, not after the full lock timeout`);
+    assert.ok(performance.now() - t0 < 2000, `${name}: refuses promptly, not after the full lock timeout`);
     assert.ok(existsSync(lock), `${name}: the lock is left in place`);
     rmSync(lock, { recursive: true });
   }
@@ -318,9 +318,9 @@ test('ledger lock wait: the timeout is honoured even with a long poll interval, 
   const r = l.openRun(grant(), 'run-1');
   const lock = join(realpathSync.native(dir), `${files(dir)[0]}.lock`);
   mkdirSync(lock); writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, at_ms: Date.now() }));
-  const t0 = Date.now(); const cpu0 = process.cpuUsage();
+  const t0 = performance.now(); const cpu0 = process.cpuUsage();
   assert.throws(() => r.reserve({ micro: 1 }), /lock timeout on /);
-  const elapsed = Date.now() - t0; const cpu = process.cpuUsage(cpu0);
+  const elapsed = performance.now() - t0; const cpu = process.cpuUsage(cpu0);
   assert.ok(elapsed >= 100 && elapsed < 1500, `refused near the 120ms timeout, not after the 5000ms poll (took ${elapsed}ms)`);
   assert.ok((cpu.user + cpu.system) / 1000 < elapsed * 0.6, 'the wait did not burn CPU');
   assert.equal(lines(dir).length, 1);

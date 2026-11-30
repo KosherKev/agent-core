@@ -31,9 +31,9 @@ async function race({ mode, syncDir, ledgerDir, lockTimeoutMs, before }) {
   for (let i = 0; i < ITERATIONS; i += 1) {
     before(i);
     writeFileSync(join(syncDir, `go-${i}`), '');
-    const t0 = Date.now();
+    const t0 = performance.now();
     while (readdirSync(syncDir).filter((n) => n.startsWith(`done-${i}-`)).length < PROCS) {
-      if (Date.now() - t0 > 30_000) throw new Error(`round ${i} did not finish`);
+      if (performance.now() - t0 > 30_000) throw new Error(`round ${i} did not finish`);
       await sleepMs(2);
     }
   }
