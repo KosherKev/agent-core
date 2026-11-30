@@ -400,7 +400,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         const b = budgetOf(r);
         const run0 = { open: true, grant_revoked: !approved, grant_expired: !(Date.parse(r.grant.expires_at) > now()), budget_ok: b.settled_micro + b.reserved_micro <= b.budget_micro && b.tool_calls <= b.max_tool_calls };
         const repoOk = rec && r.grant.scope?.repos?.includes(rec.repo) && rec.branch === `task/${r.grant.task_id}`;
-        const facts = mode === 'dry_run' && repoOk && approved ? await gatherFacts({ gh, rec }) : null;
+        const facts = mode === 'dry_run' && repoOk && approved && !run0.grant_expired ? await gatherFacts({ gh, rec }) : null;
         const ov = overseerCheck({ spec: readGrantSpec({ grantsDir: config.grants_dir, grant: r.grant, ...(specDeps ?? {}) }), rec: repoOk ? rec : null, reviews: readReviews(config.runs_dir, p.run_id), now: now(), ttlSeconds: config.overseer.review_ttl_seconds });
         const d = evaluate({ mode, run: run0, rec: repoOk ? rec : null, facts, cfg: config.github, riskTable: risk, grant: r.grant, overseer: ov });
         const entry = { ts: new Date(now()).toISOString(), kind: 'requestMerge', run_id: p.run_id, mode, repo: rec?.repo ?? null, branch: rec?.branch ?? null, pr: d.pr?.number ?? null, head_sha: rec?.head_sha ?? null, base_sha: rec?.base_sha ?? null,
