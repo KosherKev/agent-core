@@ -449,3 +449,12 @@ test('merge:report lists live merges with both shas, unknown outcomes prominentl
   const d = await mergeScenario({ mode: 'dry_run', overseerCfg: OVCFG });
   try { const st = await cli(d, ['status']); assert.ok(!/live_repos|merge today|merge hold/.test(st.out)); } finally { await d.close(); }
 });
+
+test('hold file: one that appears while the first evaluation is running still stops the merge (refused merge_hold, no attempt, no PUT)', async () => {
+  let s; let done = false;
+  s = await liveS({ override: (req) => { if (!done && req.method === 'GET' && /\/branches\//.test(req.url)) { done = true; writeHold(s.config.home, { reason: 'late hold', ts: new Date().toISOString() }); } } });
+  try {
+    const r = await mergeCall(s); assert.equal(r.ok, false); assert.equal(r.error.code, 'merge_hold');
+    assert.equal(puts(s).length, 0); assert.deepEqual(kinds(s), ['requestMerge']);
+  } finally { await s.close(); }
+});

@@ -1,6 +1,6 @@
 # The overseer (M1c, dry run)
 
-A separate model, called only by the gateway, reviews the exact diff of a pushed head and records `approve` or `block`. `requestMerge` reads that record for its `overseer` check. Merging is still dry run: `would_merge` is false everywhere and no merge endpoint exists.
+A separate model, called only by the gateway, reviews the exact diff of a pushed head and records `approve` or `block`. `requestMerge` reads that record for its `overseer` check. In `dry_run` nothing merges and `would_merge` is false. In `live` mode (M1b-4, docs/gateway.md "Live merge") the overseer's approval for the exact head sha and the approved spec is required by the decision, and it is evaluated twice before any merge call.
 
 ## What it sees, and what it never sees
 
