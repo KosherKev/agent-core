@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { appendFileSync, chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, constants as fsc, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { callCost } from '../grant/index.js';
+import { grantHash, specPath, specBytesProblem, MAX_SPEC_BYTES } from './grants.js';
 
 /**
  * The overseer: a separate model, called only by the gateway, that reviews the exact diff of a pushed head and records approve or block.
@@ -92,8 +93,38 @@ export function readReviews(runsDir, runId) {
   return out;
 }
 
-/** The `overseer` check of requestMerge: ok only for an unexpired approval of exactly this head sha. */
-export function overseerCheck({ rec, reviews, now, ttlSeconds }) {
+/**
+ * The task spec Kevin approved with this run's grant: `<grants_dir>/<grant hash>.spec.md`. The path comes only from the run's stored grant.
+ * Returns { ok:true, text, sha256, bytes } or { ok:false, code:'no_task_spec' | 'task_spec_unsafe' }. Never throws; nothing from the file is logged.
+ * deps (tests): { stat (lstat-like), getuid }.
+ */
+export function readGrantSpec({ grantsDir, grant, stat = lstatSync, getuid = () => (typeof process.getuid === 'function' ? process.getuid() : -1) }) {
+  const unsafe = { ok: false, code: 'task_spec_unsafe' };
+  try {
+    const file = specPath(grantsDir, grantHash(grant));
+    let st;
+    try { st = stat(file); } catch (e) { return e?.code === 'ENOENT' ? { ok: false, code: 'no_task_spec' } : unsafe; }
+    if (!st.isFile() || st.isSymbolicLink()) return unsafe;
+    if (st.uid !== getuid()) return unsafe;
+    if ((st.mode & 0o022) !== 0) return unsafe;
+    if (!Number.isSafeInteger(st.size) || st.size < 1 || st.size > MAX_SPEC_BYTES) return unsafe;
+    const fd = openSync(file, fsc.O_RDONLY | (fsc.O_NOFOLLOW ?? 0));
+    let buf;
+    try {
+      const fst = fstatSync(fd);
+      if (!fst.isFile() || fst.size < 1 || fst.size > MAX_SPEC_BYTES) return unsafe;
+      buf = Buffer.alloc(fst.size);
+      let n = 0;
+      while (n < buf.length) { const r = readSync(fd, buf, n, buf.length - n, null); if (r === 0) break; n += r; }
+      if (n !== buf.length) return unsafe;
+    } finally { closeSync(fd); }
+    if (specBytesProblem(buf)) return unsafe;
+    return { ok: true, text: buf.toString('utf8'), sha256: sha256(buf), bytes: buf.length };
+  } catch { return unsafe; }
+}
+
+/** The `overseer` check of requestMerge: ok only for an unexpired approval of exactly this head sha made against the spec as it stands now. `spec` is readGrantSpec's result. */
+export function overseerCheck({ rec, reviews, now, ttlSeconds, spec }) {
   if (!rec) return { ok: false, detail: 'not_reviewed' };
   const mine = reviews.filter((x) => x.head_sha === rec.head_sha);
   const last = mine[mine.length - 1];
@@ -102,6 +133,7 @@ export function overseerCheck({ rec, reviews, now, ttlSeconds }) {
   if (last.verdict !== 'approve') return { ok: false, detail: last.verdict === 'block' ? 'blocked' : 'unavailable' };
   const age = now - Date.parse(last.ts);
   if (!Number.isFinite(age) || age < 0 || age > ttlSeconds * 1000) return { ok: false, detail: 'expired' };
+  if (!spec || spec.ok !== true || last.spec_sha256 !== spec.sha256) return { ok: false, detail: 'spec_changed' };
   return { ok: true, detail: 'approved' };
 }
 

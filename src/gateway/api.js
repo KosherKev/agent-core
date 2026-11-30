@@ -13,7 +13,7 @@ import { createPusher, PushError } from './push.js';
 import { createGithubClient } from './github.js';
 import { gatherFacts, evaluate, latestPush, recordMerge, buildPrBody, prTitle } from './merge.js';
 import { loadRiskTable } from './risk.js';
-import { buildMessages, parseVerdict, diffText, runnerProviders, recordReview, readReviews, overseerCheck, createOverseerSpend, worstCase, sha256, MAX_TOKENS, MAX_TASK_SPEC_BYTES } from './overseer.js';
+import { buildMessages, parseVerdict, diffText, runnerProviders, recordReview, readReviews, overseerCheck, readGrantSpec, createOverseerSpend, worstCase, sha256, MAX_TOKENS } from './overseer.js';
 
 
 export const GATEWAY_VERSION = 'm1a.1';
@@ -35,7 +35,7 @@ function pick(o, keys) { const out = {}; for (const k of keys) if (o && o[k] !==
  * `transport` is the injectable provider HTTP function (tests only; the default is the real client inside proxy.js).
  * handle(request) -> response; it never throws. Every response (ok or error) for a known run carries `budget`.
  */
-export function createGatewayApi({ config, store, runs, credentials, priceTable, now = Date.now, transport, log = () => {}, makeSink, access = 'kernel-permissions', layoutInfo = () => ({}), approvals, pusher, github, riskTable, instanceId = randomBytes(16).toString('hex'), requestCacheMax = config.request_cache_max ?? 1024 }) {
+export function createGatewayApi({ config, store, runs, credentials, priceTable, now = Date.now, transport, log = () => {}, makeSink, access = 'kernel-permissions', layoutInfo = () => ({}), approvals, pusher, github, riskTable, specDeps, instanceId = randomBytes(16).toString('hex'), requestCacheMax = config.request_cache_max ?? 1024 }) {
   const redact = makeRedactor(credentials.secrets());
   const git = pusher ?? createPusher({ config, credentials, redact, log, now });
   const gh = github ?? createGithubClient({ config, credentials });
@@ -340,7 +340,8 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         let pr; try { pr = await gh.getPull(rec.repo, pulls[0].number); } catch (e) { throw ghFail(e); }
         if (!Number.isSafeInteger(pr?.number) || typeof pr.base?.sha !== 'string') throw new RequestError('github_error', 'GitHub request failed: bad_shape');
         if (pr.head?.sha !== rec.head_sha) throw new RequestError('pr_head_mismatch', 'the pull request is not on the pushed head; refusing');
-        const base = { ts: new Date(now()).toISOString(), run_id: p.run_id, repo: rec.repo, branch: rec.branch, head_sha: rec.head_sha, base_sha: pr.base.sha, model: ov.model, provider: ov.provider };
+        const spec = readGrantSpec({ grantsDir: config.grants_dir, grant: r.grant, ...(specDeps ?? {}) });
+        const base = { ts: new Date(now()).toISOString(), run_id: p.run_id, repo: rec.repo, branch: rec.branch, head_sha: rec.head_sha, base_sha: pr.base.sha, model: ov.model, provider: ov.provider, spec_sha256: spec.ok ? spec.sha256 : null };
         const done = (rv, extra = {}) => {
           const line = { ...base, verdict: rv.verdict, reasons: rv.reasons.map((x) => redact(x)), prompt_sha256: null, diff_sha256: null, input_tokens: 0, output_tokens: 0, cost_micro: 0, ...extra };
           try { recordReview(config.runs_dir, p.run_id, line); } catch { throw new RequestError('review_log_failed', 'the review could not be recorded; refusing (fail closed)'); }
@@ -348,9 +349,8 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         };
         const blockNoCall = (reason) => done({ verdict: 'block', reasons: [reason] });
         // inputs that make a review impossible are a block, recorded without calling the model
-        let taskSpec = null; try { taskSpec = runs.taskSpec(p.run_id); } catch { taskSpec = null; }
-        if (typeof taskSpec !== 'string' || !taskSpec) return blockNoCall('no_task_spec');
-        if (Buffer.byteLength(taskSpec, 'utf8') > MAX_TASK_SPEC_BYTES) return blockNoCall('task_spec_too_large');
+        if (!spec.ok) return blockNoCall(spec.code);
+        const taskSpec = spec.text;
         let cmp; try { cmp = await gh.compare(rec.repo, pr.base.sha, rec.head_sha); } catch (e) { throw ghFail(e); }
         const files = Array.isArray(cmp?.files) ? cmp.files : null;
         if (!files || files.length === 0 || files.length >= 300 || !files.every((f) => f && typeof f.filename === 'string' && typeof f.status === 'string' && typeof f.patch === 'string')) return blockNoCall('diff_not_reviewable');
@@ -398,7 +398,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         const run0 = { open: true, grant_revoked: !approved, grant_expired: !(Date.parse(r.grant.expires_at) > now()), budget_ok: b.settled_micro + b.reserved_micro <= b.budget_micro && b.tool_calls <= b.max_tool_calls };
         const repoOk = rec && r.grant.scope?.repos?.includes(rec.repo) && rec.branch === `task/${r.grant.task_id}`;
         const facts = mode === 'dry_run' && repoOk && approved ? await gatherFacts({ gh, rec }) : null;
-        const ov = overseerCheck({ rec: repoOk ? rec : null, reviews: readReviews(config.runs_dir, p.run_id), now: now(), ttlSeconds: config.overseer.review_ttl_seconds });
+        const ov = overseerCheck({ spec: readGrantSpec({ grantsDir: config.grants_dir, grant: r.grant, ...(specDeps ?? {}) }), rec: repoOk ? rec : null, reviews: readReviews(config.runs_dir, p.run_id), now: now(), ttlSeconds: config.overseer.review_ttl_seconds });
         const d = evaluate({ mode, run: run0, rec: repoOk ? rec : null, facts, cfg: config.github, riskTable: risk, grant: r.grant, overseer: ov });
         const entry = { ts: new Date(now()).toISOString(), kind: 'requestMerge', run_id: p.run_id, mode, repo: rec?.repo ?? null, branch: rec?.branch ?? null, pr: d.pr?.number ?? null, head_sha: rec?.head_sha ?? null, base_sha: rec?.base_sha ?? null,
           pr_head_sha: facts && !facts.pr?.error ? facts.pr.head?.sha ?? null : null, pr_base_sha: facts && !facts.pr?.error ? facts.pr.base?.sha ?? null : null, default_tip: facts && typeof facts.tip === 'string' ? facts.tip : null, mergeable_state: facts && !facts.pr?.error ? facts.pr.mergeable_state ?? null : null,

@@ -19,7 +19,7 @@ import { buildReport } from '../ledger/index.js';
 import { request } from './client.js';
 import { DEFAULT_PRICE_FILE } from '../grant/index.js';
 import { makeRedactor } from './credentials.js';
-import { createApprovedGrants, approveGrant, preflightApprove, listApproved, revokeGrant, MAX_GRANT_FILE_BYTES } from './grants.js';
+import { createApprovedGrants, approveGrant, preflightApprove, listApproved, revokeGrant, MAX_GRANT_FILE_BYTES, readSpecSource, storedSpecInfo, writeSpec, orphanSpecs, removeSpec } from './grants.js';
 import { validateGrant } from '../validators.js';
 import { loadRiskTable } from './risk.js';
 import { createOverseerSpend } from './overseer.js';
@@ -35,9 +35,9 @@ export const USAGE = `usage: agent <command>
   status         show config, gateway reachability and ledger totals
   ledger:report  print the per-grant ledger report
   gateway        run the gateway (as the gateway user)
-  grant approve <file> [--yes]   (gateway user only) approve a grant file; asks "approve? (y/N)" on a terminal, needs --yes without one
-  grant list                     (gateway user only) approved grants: hash prefix, task_id, expires_at, expired yes/no
-  grant revoke <hash>            (gateway user only) delete an approval; blocks NEW runs only, a run already open keeps running
+  grant approve <file> [--spec <file>] [--yes]   (gateway user only) approve a grant file (and store the task spec the overseer reads); asks "approve? (y/N)" on a terminal, needs --yes without one
+  grant list                     (gateway user only) approved grants: hash prefix, task_id, expires_at, expired yes/no, spec or no spec
+  grant revoke <hash>            (gateway user only) delete an approval and its spec; blocks NEW runs only, a run already open keeps running
   merge:report                   (gateway user only) every recorded merge decision, with the PR's later state from GitHub; marks disagreements
   run, upgrade   not implemented in M1a (run is gated by doctor)`;
 
@@ -205,8 +205,10 @@ async function grantCommand(args, { home, io, deps }) {
     for (const a of all) {
       if (!a.ok) { io.out(`${a.hash.slice(0, 12)}  UNREADABLE (${a.reason})`); continue; }
       const exp = Date.parse(a.grant?.expires_at);
-      io.out(`${a.hash.slice(0, 12)}  ${a.grant?.task_id}  ${a.grant?.expires_at}  expired ${Number.isFinite(exp) && exp > now ? 'no' : 'yes'}`);
+      const sp = storedSpecInfo(dir, a.hash, { stat: gd.stat });
+      io.out(`${a.hash.slice(0, 12)}  ${a.grant?.task_id}  ${a.grant?.expires_at}  expired ${Number.isFinite(exp) && exp > now ? 'no' : 'yes'}  ${sp ? `spec ${sp.sha256.slice(0, 16)} ${sp.bytes}` : 'no spec'}`);
     }
+    for (const h of orphanSpecs(dir, new Set(all.map((a) => a.hash)), gd)) io.out(`${h.slice(0, 12)}  orphan spec (no approval file; ignored)`);
     return EXIT.OK;
   }
   if (sub === 'revoke') {
@@ -218,13 +220,20 @@ async function grantCommand(args, { home, io, deps }) {
     if (hits.length > 1) return fail('that hash prefix matches more than one approval; give more characters');
     revokeGrant(dir, hits[0].hash, gd);
     io.out(`revoked ${hits[0].hash}`);
+    try { if (removeSpec(dir, hits[0].hash, gd)) io.out('removed its spec file'); } catch { io.err('agent grant: the approval was revoked but its spec file could not be removed; delete it by hand'); }
     io.out('This blocks NEW runs with this grant only. It does not stop a run that is already open; that run keeps its budget until it ends.');
     return EXIT.OK;
   }
   // approve
   const yes = args.includes('--yes');
-  const rest = args.slice(1).filter((a) => a !== '--yes');
+  let rest = args.slice(1).filter((a) => a !== '--yes');
+  let specArg;
+  const si = rest.indexOf('--spec');
+  if (si !== -1) { specArg = rest[si + 1]; rest = [...rest.slice(0, si), ...rest.slice(si + 2)]; if (typeof specArg !== 'string' || specArg.startsWith('--')) { io.err(USAGE); return EXIT.USAGE; } }
   if (rest.length !== 1 || rest[0].startsWith('--')) { io.err(USAGE); return EXIT.USAGE; }
+  // the spec is validated before anything is written
+  let spec = null;
+  if (specArg !== undefined) { try { spec = readSpecSource(specArg, { stat: deps.specStat }); } catch (e) { return fail(`refusing: ${String(e.message).slice(0, 200)}`); } }
   let grant;
   try {
     const st = (deps.statFile ?? statSync)(rest[0]);
@@ -237,15 +246,20 @@ async function grantCommand(args, { home, io, deps }) {
   if (!pre.ok) return fail(`refusing: ${pre.reason}`);
   const b = grant.budget ?? {}; const sc = grant.scope ?? {};
   io.out([`task_id:        ${grant.task_id}`, `repos:          ${(sc.repos ?? []).join(', ')}`, `paths:          ${(sc.paths ?? []).join(', ')}`, `max_usd:        ${b.max_usd}`, `max_tool_calls: ${b.max_tool_calls}`, `expires_at:     ${grant.expires_at}`, `risk tiers:     ${(grant.allowed_risk_tiers ?? []).join(', ')}`, `hash:           ${pre.hash}`].join('\n'));
-  if (pre.already) { io.out('already approved; nothing to do'); return EXIT.OK; }
+  const old = spec ? storedSpecInfo(dir, pre.hash, { stat: gd.stat }) : null;
+  const specChanges = spec && (!old || old.sha256 !== spec.sha256);
+  if (spec) io.out(`spec:           ${spec.bytes} bytes, sha256 ${spec.sha256.slice(0, 16)}`);
+  if (spec && pre.already && old && old.sha256 !== spec.sha256) io.out(`replacing the stored spec: old sha256 ${old.sha256.slice(0, 16)} (${old.bytes} bytes), new sha256 ${spec.sha256.slice(0, 16)} (${spec.bytes} bytes)`);
+  if (pre.already && !specChanges) { io.out('already approved; nothing to do'); return EXIT.OK; }
   const tty = deps.isTTY ?? Boolean(process.stdin.isTTY);
   if (tty) {
     // On a terminal the answer is always asked for: --yes is for when there is no terminal.
     const answer = String(await (deps.ask ?? ((q) => ask(q, deps.askIo)))('approve? (y/N) ')).trim().toLowerCase();
     if (answer !== 'y') return fail('not approved (answer was not "y")');
   } else if (!yes) return fail('there is no terminal to ask on; run it again with --yes to approve');
+  if (spec) { try { writeSpec(dir, pre.hash, spec.buf); } catch { return fail('the spec file could not be stored; nothing was approved'); } }
   const r = approveGrant({ dir, grant, now }, gd);
-  io.out(r.created ? `approved ${r.hash}` : 'already approved; nothing to do');
+  io.out(r.created ? `approved ${r.hash}` : spec ? `spec stored for ${r.hash}` : 'already approved; nothing to do');
   return EXIT.OK;
 }
 

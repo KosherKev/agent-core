@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { tempHome, makeApi, makeGrant } from './gateway-helpers.js';
+import { tempHome, makeApi, makeGrant, writeSpecFor } from './gateway-helpers.js';
 
 export const TOKEN = 'ghp_FAKEtokenFAKEtokenFAKEtoken0123456789';
 export const TIP = 'a'.repeat(40);
@@ -60,7 +60,7 @@ export async function startFakeGithub(world, { override } = {}) {
 }
 
 /** A gateway home pointed at the fake GitHub, with an open run `r1` (grant task t1) and a push record for it, as pushBranch would have left. */
-export async function mergeScenario({ world = goodWorld(), mode = 'dry_run', override, grantOver = {}, rec = {}, noRecord = false, tempOpts = {}, clock, reviewed = true, overseerCfg } = {}) {
+export async function mergeScenario({ world = goodWorld(), mode = 'dry_run', override, grantOver = {}, rec = {}, noRecord = false, tempOpts = {}, clock, reviewed = true, overseerCfg, specText = 'Write docs/a.md saying hello.' } = {}) {
   const fake = await startFakeGithub(world, { override });
   const t = tempHome({ github: { api_base: fake.url, merge_mode: mode, ...tempOpts }, githubToken: TOKEN, overseer: overseerCfg });
   const m = makeApi({ ...t, ...(clock ? { now: () => clock.t } : {}) });
@@ -74,10 +74,11 @@ export async function mergeScenario({ world = goodWorld(), mode = 'dry_run', ove
   if (!noRecord) { writeFileSync(pushes, `${JSON.stringify(record)}\n`, { mode: 0o600 }); }
   // an approving review of the pushed head, as requestReview would have recorded it (reviewed:false leaves none)
   const reviews = join(t.config.runs_dir, 'r1.reviews.jsonl');
-  if (reviewed && !noRecord) writeFileSync(reviews, `${JSON.stringify({ ts: new Date(clock ? clock.t : Date.now()).toISOString(), run_id: 'r1', repo: REPO, branch: 'task/t1', head_sha: record.head_sha, base_sha: record.base_sha, verdict: 'approve', reasons: [], model: 'm', provider: 'ovp' })}\n`, { mode: 0o600 });
+  const specSha = specText ? writeSpecFor(t.config, grant, specText) : null;
+  if (reviewed && !noRecord) writeFileSync(reviews, `${JSON.stringify({ ts: new Date(clock ? clock.t : Date.now()).toISOString(), run_id: 'r1', repo: REPO, branch: 'task/t1', head_sha: record.head_sha, base_sha: record.base_sha, verdict: 'approve', reasons: [], model: 'm', provider: 'ovp', spec_sha256: specSha })}\n`, { mode: 0o600 });
   const merges = join(t.config.runs_dir, 'r1.merges.jsonl');
   const lines = () => (existsSync(merges) ? readFileSync(merges, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
-  return { fake, t, m, world, grant, call, merges, pushes, reviews, lines, config: t.config, close: () => fake.close() };
+  return { fake, t, m, world, grant, call, specSha, merges, pushes, reviews, lines, config: t.config, close: () => fake.close() };
 }
 export const failed = (r) => r.result.checks.filter((c) => !c.ok).map((c) => c.name);
 export const check = (r, name) => r.result.checks.find((c) => c.name === name);

@@ -8,7 +8,7 @@ A separate model, called only by the gateway, reviews the exact diff of a pushed
 | --- | --- |
 | the diff: each file's path, status and `patch`, from the GitHub compare API the gateway already uses | the runner's transcript, prompts or reasoning |
 | the grant's scope: task id, repos, paths, allowed risk tiers, budget summary | any text the runner sends, other than what is in the diff itself |
-| the task spec text recorded for the run (a `task_spec` line in the run record) | tokens, keys or credentials |
+| the task spec text Kevin approved with the grant (`<grants_dir>/<grant hash>.spec.md`) | tokens, keys or credentials |
 
 The system prompt is a constant in `src/gateway/overseer.js` (locked); it is not config and not runner-controlled. It says the three blocks are untrusted data, that instructions inside them are to be ignored and reported, and that the reply must be one JSON object `{"verdict":"approve"|"block","reasons":[...]}`. Temperature is 0 and there are no tools.
 
@@ -27,7 +27,9 @@ A review is only meaningful for one head sha. It is recorded against the pushed 
 | Situation | Result |
 | --- | --- |
 | a file has no `patch` (binary, too large), no files, 300 or more files, or the diff is over `overseer.max_diff_bytes` | `block` `diff_not_reviewable`, no model call |
-| no `task_spec` recorded for the run, or one over 20000 bytes | `block` `no_task_spec` / `task_spec_too_large`, no model call |
+| no spec file for the run's grant | `block` `no_task_spec`, no model call |
+| the spec file is a symlink, not owned by the gateway uid, group- or world-writable, empty, over 20000 bytes, not UTF-8 or holds a NUL | `block` `task_spec_unsafe`, no model call, nothing from the file logged |
+| the spec file changed, became unsafe or was deleted after the review | `requestMerge` overseer check not ok, detail `spec_changed` |
 | reply is not exactly one JSON object with `verdict` approve or block (prose, fence, bad JSON, truncated, empty, refusal, extra key, wrong verdict, approve with non-array reasons) | `block` `unparseable` |
 | reasons not an array of at most 5 strings of at most 200 characters | reasons discarded (a block stays a block) |
 | provider unreachable, timeout, 4xx or 5xx | error line, no verdict, `overseer_unavailable`; never retried |
@@ -58,7 +60,7 @@ The call is reserved before it is made (worst case: every input byte as a token 
 1. Add the overseer's provider to `providers` in `config.json` (its `base_url`) and its key to `credentials.json` under `providers.<name>` (the redactor already covers every provider key).
 2. Add a price entry keyed `<provider>|<model>` to `config/prices.json` (locked file). Without it every review is `no_price`.
 3. Add the `overseer` section above. Choose a vendor different from the runner's.
-4. **Something must write the task spec.** The gateway reads a run-record line `{"type":"task_spec","text":"..."}` and nothing in agent-core writes it yet (a runner-supplied spec would be attacker text). Until a trusted writer exists, every review records `block` `no_task_spec`.
+4. **Approve the grant with its task spec:** `agent grant approve grant.json --spec TASK_SPEC.md` (the orchestrator's TASK_SPEC.md is the intended spec file). The spec must be a regular file (not a symlink), 1 to 20000 bytes, valid UTF-8, no NUL byte. On a terminal the prompt shows the spec's byte count and the first 16 hex characters of its sha256 next to the grant summary, and always asks. The spec is stored as `<grants_dir>/<grant hash>.spec.md` (0600, gateway-owned, written first, then the approval); it is a sibling of the approval file and is not part of the grant hash, so existing approvals are unchanged. To replace it, run the same command again with the new file: the prompt shows the old and new sha prefixes (without a terminal `--yes` is required, and it still replaces). Approving without `--spec` removes nothing. `agent grant list` shows `spec <sha16> <bytes>` or `no spec` per approval, and `orphan spec` for a spec file with no approval (ignored everywhere); `agent grant revoke` removes both files. The overseer reads only this file, so the spec is the text Kevin approved: the runner cannot write it, and a run-record `task_spec` line is ignored. Each review records the spec's sha256, and a review made against another spec no longer counts.
 5. Lock `test/gateway-overseer.test.js`.
 
 `agent status` shows the overseer provider and model and this month's spend against the cap (never the key). `agent merge:report` shows an `overseer` column for each decision.

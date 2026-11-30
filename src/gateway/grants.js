@@ -181,3 +181,74 @@ export function revokeGrant(dir, hash, deps = {}) {
   fsyncDir(dir);
   return { hash };
 }
+
+/* ---- task spec files: `<grants_dir>/<grant hash>.spec.md`, a sibling of the approval file (not part of the grant hash) ---- */
+
+export const MAX_SPEC_BYTES = 20_000;
+const SPEC_FILE = /^([0-9a-f]{64})\.spec\.md$/;
+export const specPath = (dir, hash) => join(dir, `${hash}.spec.md`);
+
+/** Why these bytes are not an acceptable spec (size 1..20000, valid UTF-8, no NUL), or null. */
+export function specBytesProblem(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 1) return 'the spec file is empty';
+  if (buf.length > MAX_SPEC_BYTES) return `the spec file is larger than ${MAX_SPEC_BYTES} bytes`;
+  if (buf.includes(0)) return 'the spec file contains a NUL byte';
+  try { new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { return 'the spec file is not valid UTF-8'; }
+  return null;
+}
+
+/** Read a spec file named by the gateway user: lstat must show a regular file (no symlink). Returns { buf, sha256, bytes }; throws with a plain reason. */
+export function readSpecSource(path, { stat = realStat } = {}) {
+  let st;
+  try { st = stat(path); } catch { throw new Error('the spec file cannot be inspected'); }
+  if (!isFile(st)) throw new Error('the spec file must be a regular file (a symbolic link or another type is refused)');
+  if (st.size < 1 || st.size > MAX_SPEC_BYTES) throw new Error(`the spec file must be 1 to ${MAX_SPEC_BYTES} bytes`);
+  const fd = openSync(path, fsc.O_RDONLY | (fsc.O_NOFOLLOW ?? 0));
+  let buf;
+  try {
+    const fst = fstatSync(fd);
+    if (!fst.isFile() || fst.size > MAX_SPEC_BYTES) throw new Error('the spec file must be a regular file of at most 20000 bytes');
+    buf = Buffer.alloc(fst.size);
+    let n = 0;
+    while (n < buf.length) { const r = readSync(fd, buf, n, buf.length - n, null); if (r === 0) break; n += r; }
+    buf = buf.subarray(0, n);
+  } finally { closeSync(fd); }
+  const bad = specBytesProblem(buf);
+  if (bad) throw new Error(bad);
+  return { buf, sha256: createHash('sha256').update(buf).digest('hex'), bytes: buf.length };
+}
+
+/** The stored spec for a grant hash as { sha256, bytes }, or null when there is none or it cannot be read as a plain file. For `agent grant`. */
+export function storedSpecInfo(dir, hash, { stat = realStat } = {}) {
+  try {
+    const st = stat(specPath(dir, hash));
+    if (!isFile(st)) return null;
+    const r = readSpecSource(specPath(dir, hash), { stat });
+    return { sha256: r.sha256, bytes: r.bytes };
+  } catch { return null; }
+}
+
+/** Write the spec: temp file in the same directory (exclusive, 0600), fsync, rename to `<hash>.spec.md`, fsync the directory. */
+export function writeSpec(dir, hash, buf) {
+  const bad = specBytesProblem(buf);
+  if (bad) throw new Error(bad);
+  const tmp = join(dir, `.tmp-${randomBytes(8).toString('hex')}`);
+  const fd = openSync(tmp, fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL, 0o600);
+  try {
+    try { writeSync(fd, buf); fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(tmp, specPath(dir, hash));
+  } catch (e) { try { unlinkSync(tmp); } catch { /* already gone */ } throw e; }
+  fsyncDir(dir);
+}
+
+/** Spec files whose approval file does not exist: the hashes. */
+export function orphanSpecs(dir, approvedHashes, deps = {}) {
+  return (deps.readdir ?? readdirSync)(dir).map((n) => SPEC_FILE.exec(n)?.[1]).filter((h) => h && !approvedHashes.has(h)).sort();
+}
+
+/** Remove the spec file of a hash; returns true if one was removed, false if there was none. Throws on any other error. */
+export function removeSpec(dir, hash, deps = {}) {
+  try { (deps.unlink ?? unlinkSync)(specPath(dir, hash)); } catch (e) { if (e?.code === 'ENOENT') return false; throw e; }
+  fsyncDir(dir);
+  return true;
+}

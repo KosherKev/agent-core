@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtempSync, writeFileSync, mkdirSync, readdirSync, readFileSync, statSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,6 +26,14 @@ export const approveAllIn = (config) => (grant) => {
   mkdirSync(config.grants_dir, { recursive: true, mode: 0o700 });
   writeFileSync(join(config.grants_dir, `${grantHash(grant)}.json`), canonicalize(grant), { mode: 0o600 });
   return { ok: true, hash: 'test-only' };
+};
+
+/** TEST ONLY: store the task spec Kevin would have approved with this grant (`<grants_dir>/<grant hash>.spec.md`, 0600). Returns its sha256 (hex). */
+export const writeSpecFor = (config, grant, text) => {
+  mkdirSync(config.grants_dir, { recursive: true, mode: 0o700 });
+  const buf = Buffer.isBuffer(text) ? text : Buffer.from(text, 'utf8');
+  writeFileSync(join(config.grants_dir, `${grantHash(grant)}.spec.md`), buf, { mode: 0o600 });
+  return createHash('sha256').update(buf).digest('hex');
 };
 
 /** A fresh temp AGENT_HOME with a valid config pointing provider "mockprov" at `baseUrl`, and a 0600 credential file. */
