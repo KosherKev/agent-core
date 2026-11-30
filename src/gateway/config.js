@@ -30,7 +30,7 @@ export const LIMITS = Object.freeze({
 /** pushBranch settings: [default, min, max] for the bundle size cap. */
 export const PUSH_MAX_BYTES = [5 * 1024 * 1024, 1024, 64 * 1024 * 1024];
 export const DEFAULT_REMOTE_BASE = 'https://github.com/';
-const OVERSEER_KEYS = ['provider', 'model', 'max_diff_bytes', 'monthly_cap_micro', 'review_ttl_seconds', 'timeout_ms'];
+const OVERSEER_KEYS = ['provider', 'model', 'runner_vendors', 'max_diff_bytes', 'monthly_cap_micro', 'review_ttl_seconds', 'timeout_ms'];
 const OVERSEER_LIMITS = { max_diff_bytes: [200000, 1, 2_000_000], monthly_cap_micro: [5_000_000, 0, 1_000_000_000_000], review_ttl_seconds: [3600, 1, 86400], timeout_ms: [60000, 1000, 300000] };
 const GITHUB_KEYS = ['remote_base', 'push_max_bytes', 'merge_mode', 'api_base', 'required_checks', 'checks_app_id'];
 export const DEFAULT_API_BASE = 'https://api.github.com';
@@ -59,7 +59,8 @@ export function checkRemoteBase(b) {
 const GROUP_NAME = /^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/;
 const inside = (child, parent) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
 const ID_KEYS = ['gateway_uid', 'runner_uid'];
-const PROVIDER_KEYS = ['base_url'];
+const PROVIDER_KEYS = ['base_url', 'vendor'];
+const VENDOR = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const PROVIDER_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const LOOPBACK = new Set(['127.0.0.1', '[::1]', 'localhost']);
 
@@ -113,6 +114,11 @@ export function validateConfig(raw, home) {
       for (const k of Object.keys(ov)) if (!OVERSEER_KEYS.includes(k)) errors.push(`unknown key "overseer.${k.slice(0, 40)}"`);
       if ((ov.provider === undefined) !== (ov.model === undefined)) errors.push('overseer.provider and overseer.model must be given together (there are no defaults)');
       if (ov.provider !== undefined && !(typeof ov.provider === 'string' && PROVIDER_NAME.test(ov.provider) && raw.providers && typeof raw.providers === 'object' && raw.providers[ov.provider])) errors.push('overseer.provider must name a provider listed in providers');
+      if (!(Array.isArray(ov.runner_vendors) && ov.runner_vendors.length >= 1 && ov.runner_vendors.every((v) => typeof v === 'string' && VENDOR.test(v)) && new Set(ov.runner_vendors).size === ov.runner_vendors.length)) errors.push('overseer.runner_vendors is required: a non-empty array of distinct lowercase vendor names (the vendors that write the code), each matching ^[a-z0-9][a-z0-9._-]{0,63}$');
+      else if (ov.provider !== undefined && typeof ov.provider === 'string' && raw.providers?.[ov.provider] && typeof raw.providers[ov.provider] === 'object') {
+        const v = raw.providers[ov.provider].vendor ?? ov.provider;
+        if (typeof v === 'string' && ov.runner_vendors.includes(v)) errors.push(`overseer vendor "${v.slice(0, 64)}" is listed in overseer.runner_vendors; the overseer must be a different vendor from the runner`);
+      }
       if (ov.model !== undefined && !(typeof ov.model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,120}$/.test(ov.model))) errors.push('overseer.model is not a valid model id');
       for (const [k, [, lo, hi]] of Object.entries(OVERSEER_LIMITS)) if (ov[k] !== undefined && !(Number.isSafeInteger(ov[k]) && ov[k] >= lo && ov[k] <= hi)) errors.push(`overseer.${k} must be an integer from ${lo} to ${hi}`);
     }
@@ -142,6 +148,7 @@ export function validateConfig(raw, home) {
       for (const k of Object.keys(p)) if (!PROVIDER_KEYS.includes(k)) errors.push(`unknown key "providers.${name}.${k.slice(0, 40)}"`);
       const why = typeof p.base_url === 'string' ? checkBaseUrl(p.base_url) : 'base_url must be a string';
       if (why) errors.push(`providers.${name}: ${why}`);
+      if (p.vendor !== undefined && !(typeof p.vendor === 'string' && VENDOR.test(p.vendor))) errors.push(`providers.${name}.vendor must match ^[a-z0-9][a-z0-9._-]{0,63}$`);
     }
   }
   if (errors.length) return { valid: false, errors, config: null };
@@ -160,11 +167,11 @@ export function validateConfig(raw, home) {
     config_version: CONFIG_VERSION, home,
     socket_dir: socketDir, socket_path: socketPath, runner_group: raw.runner_group, ledger_dir: at(raw.ledger_dir), credentials_file: at(raw.credentials_file), runs_dir: at(raw.runs_dir), pid_file: at(raw.pid_file), grants_dir: grantsDir, inbox_dir: inboxDir,
     github: Object.freeze({ remote_base: normBase(raw.github?.remote_base ?? DEFAULT_REMOTE_BASE), push_max_bytes: raw.github?.push_max_bytes ?? PUSH_MAX_BYTES[0], merge_mode: raw.github?.merge_mode ?? 'off', api_base: new URL(raw.github?.api_base ?? DEFAULT_API_BASE).origin, required_checks: Object.freeze([...(raw.github?.required_checks ?? DEFAULT_REQUIRED_CHECKS)]), checks_app_id: raw.github?.checks_app_id ?? DEFAULT_CHECKS_APP_ID }),
-    overseer: Object.freeze({ provider: raw.overseer?.provider ?? null, model: raw.overseer?.model ?? null, ...Object.fromEntries(Object.entries(OVERSEER_LIMITS).map(([k, [d]]) => [k, raw.overseer?.[k] ?? d])) }),
+    overseer: Object.freeze({ provider: raw.overseer?.provider ?? null, model: raw.overseer?.model ?? null, runner_vendors: Object.freeze([...(raw.overseer?.runner_vendors ?? [])]), vendor: raw.overseer?.provider ? (prov[raw.overseer.provider].vendor ?? raw.overseer.provider) : null, ...Object.fromEntries(Object.entries(OVERSEER_LIMITS).map(([k, [d]]) => [k, raw.overseer?.[k] ?? d])) }),
     identities: Object.freeze({ gateway_uid: ids.gateway_uid, runner_uid: ids.runner_uid }),
     allowed_peer_uids: Object.freeze([...(raw.allowed_peer_uids ?? [])]),
     ...Object.fromEntries(Object.entries(LIMITS).map(([k, [d]]) => [k, raw[k] ?? d])),
-    providers: Object.freeze(Object.fromEntries(Object.entries(prov).map(([k, v]) => [k, Object.freeze({ base_url: v.base_url.replace(/\/+$/, '') })]))),
+    providers: Object.freeze(Object.fromEntries(Object.entries(prov).map(([k, v]) => [k, Object.freeze({ base_url: v.base_url.replace(/\/+$/, ''), vendor: v.vendor ?? k })]))),
   });
   return { valid: true, errors: [], config };
 }
