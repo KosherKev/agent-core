@@ -11,6 +11,8 @@ import { createRunStore } from './runs.js';
 import { loadCredentials } from './credentials.js';
 import { createGatewayApi, NOT_IMPLEMENTED } from './api.js';
 import { liveStartProblems } from './merge.js';
+import { mergeHoldCommand, mergeReleaseCommand, mergeResolveCommand } from './mergecli.js';
+import { readHold, scanMerges, countForDay, dayKey } from './mergelog.js';
 import { createGatewayServer } from './server.js';
 import { resolveGroup } from './sys.js';
 import { checkRealLayout } from './layout.js';
@@ -39,7 +41,10 @@ export const USAGE = `usage: agent <command>
   grant approve <file> [--spec <file>] [--yes]   (gateway user only) approve a grant file (and store the task spec the overseer reads); asks "approve? (y/N)" on a terminal, needs --yes without one
   grant list                     (gateway user only) approved grants: hash prefix, task_id, expires_at, expired yes/no, spec or no spec
   grant revoke <hash>            (gateway user only) delete an approval and its spec; blocks NEW runs only, a run already open keeps running
-  merge:report                   (gateway user only) every recorded merge decision, with the PR's later state from GitHub; marks disagreements
+  merge:report                   (gateway user only) every recorded merge decision, with the PR's later state from GitHub; marks disagreements; lists live merges, unknown outcomes and the hold state
+  merge:hold [reason]            (gateway user only) stop all live merging now (creates merge.hold; live calls then behave as dry_run)
+  merge:release [--force]        (gateway user only) remove merge.hold; refuses while a merge with an unknown outcome is unresolved
+  merge:resolve <run_id> --merged|--not-merged --note <text>   (gateway user only) record what happened to a merge whose outcome was unknown
   run, upgrade   not implemented in M1a (run is gated by doctor)`;
 
 /** True when `dir` does not exist or is not a directory (a symbolic link counts as not a directory). Other errors are not "missing". */
@@ -120,6 +125,12 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
         try { const r = await (deps.ping ?? ((sp) => request(sp, 'ping', {}, { timeoutMs: 3000 })))(c.socket_path); pong = r?.ok === true ? r.result : null; } catch { pong = null; }
         const up = pong !== null;
         io.out(`home:    ${home}\nconfig:  valid (version ${c.config_version})\ngateway: ${up ? `reachable, ${pong.version}, up ${pong.uptime_ms} ms` : 'NOT reachable'} (${c.socket_path})\naccess:  ${up ? pong.access : 'unknown (gateway not reachable)'}\nmerge_mode: ${c.github.merge_mode}`);
+        if (c.github.merge_mode === 'live') {
+          let today = 'unknown (merge records not readable by this user)';
+          try { today = `${countForDay(scanMerges(c.runs_dir), dayKey((deps.now ?? Date.now)()))} of ${c.github.max_merges_per_day}`; } catch { /* shown as unknown */ }
+          const hold = readHold(c.home);
+          io.out(`merge live_repos: ${c.github.live_repos.join(', ')}\nmerge today (UTC): ${today}\nmerge hold: ${hold ? `ON (${hold.reason}${hold.ts ? `, since ${hold.ts}` : ''})` : 'none'}`);
+        }
         if (c.overseer.provider) {
           let spent = 'unknown (spend record not readable by this user)';
           try { spent = `$${microToUsd(createOverseerSpend(c.runs_dir).total())}`; } catch { /* shown as unknown */ }
@@ -139,6 +150,9 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
         return EXIT.OK;
       }
       case 'merge:report': return await mergeReportCommand(argv.slice(1), { home, io, deps });
+      case 'merge:hold': return await mergeHoldCommand(argv.slice(1), { home, io, deps });
+      case 'merge:release': return await mergeReleaseCommand(argv.slice(1), { home, io, deps });
+      case 'merge:resolve': return await mergeResolveCommand(argv.slice(1), { home, io, deps });
       case 'grant': return await grantCommand(argv.slice(1), { home, io, deps });
       case 'run': {
         // No flag, argument or environment variable skips this. A failing doctor blocks every run.
@@ -283,6 +297,13 @@ export async function mergeReportCommand(args, { home, io, deps }) {
   let gh = deps.github;
   let redact = (x) => x;
   if (!gh) { try { const cred = loadCredentials(config.credentials_file); redact = makeRedactor(cred.secrets()); gh = createGithubClient({ config, credentials: cred }); } catch { gh = null; } }
+  let scan = null; try { scan = scanMerges(config.runs_dir); } catch { io.out('MERGE RECORDS UNREADABLE: unknown outcomes cannot be listed'); }
+  if (scan) {
+    for (const a of [...scan.pending.map((x) => ({ ...x, what: 'attempt with no result' })), ...scan.unconfirmed.map((x) => ({ ...x, what: 'merge_unconfirmed' }))]) io.out(`*** UNKNOWN MERGE OUTCOME: run ${String(a.run_id).replace(/[^A-Za-z0-9._:-]/g, '?').slice(0, 100)}  PR ${a.pr ?? '-'}  ${a.what}  since ${String(a.ts).slice(0, 30)}  resolve with agent merge:resolve`);
+    for (const m of scan.merged) io.out(`LIVE MERGE: run ${String(m.run_id).replace(/[^A-Za-z0-9._:-]/g, '?').slice(0, 100)}  ${String(m.repo ?? '-').replace(/[^A-Za-z0-9._/-]/g, '?').slice(0, 100)} PR ${m.pr ?? '-'}  merge_commit_sha ${m.merge_commit_sha ?? 'unknown (resolved by operator)'}  prev_main_sha ${m.prev_main_sha ?? 'unknown'}  ${String(m.ts).slice(0, 30)}`);
+  }
+  const hold = readHold(config.home);
+  if (hold || config.github.merge_mode === 'live') io.out(`merge hold: ${hold ? `ON (${hold.reason}${hold.ts ? `, since ${hold.ts}` : ''})` : 'none'}`);
   const rows = [];
   for (const n of files) {
     let text; try { text = readFileSync(join(config.runs_dir, n), 'utf8'); } catch { io.out(`${n}  UNREADABLE`); continue; }

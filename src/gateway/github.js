@@ -98,6 +98,6 @@ export function createGithubClient({ config, credentials, timeoutMs = TIMEOUT_MS
      * The second write: merge a pull request (merge commit only). The body is built here from a verified head sha and a title the gateway composed;
      * there is no commit_message and nothing the runner wrote. A 200 is returned as parsed JSON; any other status is a GithubError (kind http_<status>, or rate_limited for 403/429).
      */
-    mergePull: (repo, n, { sha, title }) => { need(Number.isSafeInteger(n) && n > 0 && n < 1e9, 'pull number'); need(typeof sha === 'string' && SHA_RE.test(sha), 'sha'); need(typeof title === 'string' && title.length > 0 && title.length <= 200, 'merge title'); return request('PUT', `${repoPath(repo)}/pulls/${n}/merge`, { sha, merge_method: 'merge', commit_title: title }); },
+    mergePull: (repo, n, { sha, title }) => { need(Number.isSafeInteger(n) && n > 0 && n < 1e9, 'pull number'); need(typeof sha === 'string' && SHA_RE.test(sha), 'sha'); need(typeof title === 'string' && title.length > 0 && title.length <= 300, 'merge title'); return request('PUT', `${repoPath(repo)}/pulls/${n}/merge`, { sha, merge_method: 'merge', commit_title: title }); },
   });
 }
