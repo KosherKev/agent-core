@@ -61,6 +61,16 @@ const inside = (child, parent) => child === parent || child.startsWith(parent.en
 const ID_KEYS = ['gateway_uid', 'runner_uid'];
 const PROVIDER_KEYS = ['base_url', 'vendor'];
 const VENDOR = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+/** Which rule overseer.runner_vendors breaks, or null. Never echoes a value (an entry could be a secret pasted by mistake): only the rule and an index. */
+function runnerVendorsProblem(v) {
+  if (v === undefined) return 'is required';
+  if (!Array.isArray(v)) return 'must be an array';
+  if (v.length === 0) return 'must not be empty';
+  const bad = v.findIndex((x) => typeof x !== 'string' || !VENDOR.test(x));
+  if (bad !== -1) return `entry ${bad} must match ^[a-z0-9][a-z0-9._-]{0,63}$`;
+  if (new Set(v).size !== v.length) return 'contains a duplicate entry';
+  return null;
+}
 const PROVIDER_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const LOOPBACK = new Set(['127.0.0.1', '[::1]', 'localhost']);
 
@@ -114,7 +124,8 @@ export function validateConfig(raw, home) {
       for (const k of Object.keys(ov)) if (!OVERSEER_KEYS.includes(k)) errors.push(`unknown key "overseer.${k.slice(0, 40)}"`);
       if ((ov.provider === undefined) !== (ov.model === undefined)) errors.push('overseer.provider and overseer.model must be given together (there are no defaults)');
       if (ov.provider !== undefined && !(typeof ov.provider === 'string' && PROVIDER_NAME.test(ov.provider) && raw.providers && typeof raw.providers === 'object' && raw.providers[ov.provider])) errors.push('overseer.provider must name a provider listed in providers');
-      if (!(Array.isArray(ov.runner_vendors) && ov.runner_vendors.length >= 1 && ov.runner_vendors.every((v) => typeof v === 'string' && VENDOR.test(v)) && new Set(ov.runner_vendors).size === ov.runner_vendors.length)) errors.push('overseer.runner_vendors is required: a non-empty array of distinct lowercase vendor names (the vendors that write the code), each matching ^[a-z0-9][a-z0-9._-]{0,63}$');
+      const rvErr = runnerVendorsProblem(ov.runner_vendors);
+      if (rvErr) errors.push(`config invalid: overseer.runner_vendors ${rvErr}`);
       else if (ov.provider !== undefined && typeof ov.provider === 'string' && raw.providers?.[ov.provider] && typeof raw.providers[ov.provider] === 'object') {
         const v = raw.providers[ov.provider].vendor ?? ov.provider;
         if (typeof v === 'string' && ov.runner_vendors.includes(v)) errors.push(`overseer vendor "${v.slice(0, 64)}" is listed in overseer.runner_vendors; the overseer must be a different vendor from the runner`);
