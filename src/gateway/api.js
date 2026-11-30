@@ -35,7 +35,7 @@ function pick(o, keys) { const out = {}; for (const k of keys) if (o && o[k] !==
  * `transport` is the injectable provider HTTP function (tests only; the default is the real client inside proxy.js).
  * handle(request) -> response; it never throws. Every response (ok or error) for a known run carries `budget`.
  */
-export function createGatewayApi({ config, store, runs, credentials, priceTable, now = Date.now, transport, log = () => {}, makeSink, access = 'kernel-permissions', layoutInfo = () => ({}), approvals, pusher, github, riskTable, specDeps, instanceId = randomBytes(16).toString('hex'), requestCacheMax = config.request_cache_max ?? 1024 }) {
+export function createGatewayApi({ config, store, runs, credentials, priceTable, now = Date.now, transport, log = () => {}, makeSink, access = 'kernel-permissions', layoutInfo = () => ({}), approvals, pusher, github, riskTable, specDeps, mono = () => process.hrtime.bigint(), mergeDeps = {}, instanceId = randomBytes(16).toString('hex'), requestCacheMax = config.request_cache_max ?? 1024 }) {
   const redact = makeRedactor(credentials.secrets());
   const git = pusher ?? createPusher({ config, credentials, redact, log, now });
   const gh = github ?? createGithubClient({ config, credentials });
@@ -73,8 +73,14 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
     } catch { return false; }
   };
   const revoked = () => new RequestError('grant_revoked', 'the grant for this run is no longer approved; refusing');
-  /** `run()` plus the revocation check: the entry point of every runner-facing method on an open run (not ping, openRun or endRun). */
-  const liveRun = (id) => { const r = run(id); if (!grantStillApproved(r)) throw revoked(); return r; };
+  /**
+   * The monotonic deadline fixed at openRun (hrtime at open plus the time then left on the grant). A wall-clock step cannot move it: a step back cannot extend a run
+   * past its grant, a step forward ends it sooner (fail closed). Checked in addition to the wall-clock expiry tests, never instead of them.
+   */
+  const monoExpired = (r) => !(typeof r.deadline_mono === 'bigint' && mono() < r.deadline_mono);
+  const expiredErr = () => new RequestError('grant_expired', 'the grant for this run has expired; refusing');
+  /** `run()` plus the revocation and monotonic-deadline checks: the entry point of every runner-facing method on an open run (not ping, openRun or endRun). */
+  const liveRun = (id) => { const r = run(id); if (!grantStillApproved(r)) throw revoked(); if (monoExpired(r)) throw expiredErr(); return r; };
   const budgetOf = (r) => {
     const s = r.meter.snapshot();
     let remaining = s.remaining_micro;
@@ -150,7 +156,8 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       let model;
       if (p.provider !== undefined || p.model !== undefined) model = keyFor(p.provider, p.model);
       const meter = createMeter(p.grant, { now, priceTable, model, ledger: store.meterLedger(), runId: p.run_id, ...(makeSink ? { sink: makeSink(p.run_id) } : {}) });
-      const r = { meter, reservations: new Map(), inflight: 0, grant: structuredClone(p.grant), pushing: false, merging: false, reviewing: false };
+      const left = Math.max(0, Date.parse(p.grant.expires_at) - now());
+      const r = { meter, reservations: new Map(), inflight: 0, grant: structuredClone(p.grant), pushing: false, merging: false, reviewing: false, merged: null, deadline_mono: mono() + BigInt(Number.isFinite(left) ? left : 0) * 1_000_000n };
       open.set(p.run_id, r);
       try { await runs.start(p.run_id, { provider: p.provider, model: p.model }); } catch (e) { open.delete(p.run_id); try { meter.end('failed'); } catch { /* conservative: reservations stay counted */ } throw e instanceof DurabilityError ? new RequestError('request_start_not_durable', 'the run record could not be made durable on disk; the run was not opened (fail closed); use a new run_id to try again') : e; }
       return { result: { run_id: p.run_id }, run: r };
@@ -288,7 +295,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       const r = liveRun(p.run_id);
       if (r.pushing) throw new RequestError('busy', 'a push is in progress on this run; refusing');
       if (config.github.merge_mode === 'off') throw new RequestError('merge_off', 'pull requests and merges are switched off on this gateway (github.merge_mode is off); refusing');
-      if (Date.parse(r.grant.expires_at) <= now()) throw new RequestError('grant_expired', 'the grant for this run has expired; refusing');
+      if (Date.parse(r.grant.expires_at) <= now()) throw expiredErr();
       const rec = latestPush(config.runs_dir, p.run_id);
       if (!rec) throw new RequestError('no_push', 'no usable push record exists for this run; push a branch first');
       if (!r.grant.scope?.repos?.includes(rec.repo) || rec.branch !== `task/${r.grant.task_id}`) throw new RequestError('push_not_allowed', 'the recorded push does not match the grant of this run; refusing');
@@ -317,6 +324,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
     async requestReview(p) {
       // The gateway, not the runner, calls the overseer. The runner gets back only the verdict and its reasons; the diff, prompt and raw reply are never stored or returned.
       const r = liveRun(p.run_id);
+      if (Date.parse(r.grant.expires_at) <= now()) throw expiredErr();
       const ov = config.overseer;
       if (!ov?.provider || !ov?.model) throw new RequestError('overseer_not_configured', 'the overseer is not configured on this gateway (overseer.provider and overseer.model); refusing');
       if (r.pushing) throw new RequestError('busy', 'a push is in progress on this run; refusing');
@@ -400,7 +408,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         const mode = config.github.merge_mode;
         const rec = latestPush(config.runs_dir, p.run_id);
         const b = budgetOf(r);
-        const run0 = { open: true, grant_revoked: !approved, grant_expired: !(Date.parse(r.grant.expires_at) > now()), budget_ok: b.settled_micro + b.reserved_micro <= b.budget_micro && b.tool_calls <= b.max_tool_calls };
+        const run0 = { open: true, grant_revoked: !approved, grant_expired: !(Date.parse(r.grant.expires_at) > now()) || monoExpired(r), budget_ok: b.settled_micro + b.reserved_micro <= b.budget_micro && b.tool_calls <= b.max_tool_calls };
         const repoOk = rec && r.grant.scope?.repos?.includes(rec.repo) && rec.branch === `task/${r.grant.task_id}`;
         const facts = mode === 'dry_run' && repoOk && approved && !run0.grant_expired ? await gatherFacts({ gh, rec }) : null;
         const ov = overseerCheck({ spec: readGrantSpec({ grantsDir: config.grants_dir, grant: r.grant, ...(specDeps ?? {}) }), rec: repoOk ? rec : null, reviews: readReviews(config.runs_dir, p.run_id), now: now(), ttlSeconds: config.overseer.review_ttl_seconds });

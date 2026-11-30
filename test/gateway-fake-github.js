@@ -60,10 +60,10 @@ export async function startFakeGithub(world, { override } = {}) {
 }
 
 /** A gateway home pointed at the fake GitHub, with an open run `r1` (grant task t1) and a push record for it, as pushBranch would have left. */
-export async function mergeScenario({ world = goodWorld(), mode = 'dry_run', override, grantOver = {}, rec = {}, noRecord = false, tempOpts = {}, clock, reviewed = true, overseerCfg, specText = 'Write docs/a.md saying hello.' } = {}) {
+export async function mergeScenario({ world = goodWorld(), mode = 'dry_run', override, grantOver = {}, rec = {}, noRecord = false, tempOpts = {}, clock, reviewed = true, overseerCfg, mono, mergeDeps, specText = 'Write docs/a.md saying hello.' } = {}) {
   const fake = await startFakeGithub(world, { override });
   const t = tempHome({ github: { api_base: fake.url, merge_mode: mode, ...tempOpts }, githubToken: TOKEN, overseer: overseerCfg });
-  const m = makeApi({ ...t, ...(clock ? { now: () => clock.t } : {}) });
+  const m = makeApi({ ...t, ...(clock ? { now: () => clock.t } : {}), ...(mono ? { mono: () => mono.t } : {}), ...(mergeDeps ? { mergeDeps } : {}) });
   const grant = makeGrant({ task_id: 't1', scope: { repos: [REPO], paths: ['docs/', 'src/'] }, allowed_risk_tiers: ['low', 'medium'], expires_at: FUTURE, ...grantOver });
   let n = 0;
   const call = (method, params) => m.api.handle({ id: ++n, method, params });

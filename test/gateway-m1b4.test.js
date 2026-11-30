@@ -68,3 +68,76 @@ test('startup: off and dry_run start exactly as before, with no overseer and no 
     const { gw } = await startGateway({ home: t.home }); await gw.stop();
   }
 });
+
+// ---------- 7. monotonic deadline ----------
+import { mergeScenario, check as chk } from './gateway-fake-github.js';
+
+const T0 = Date.parse('2026-11-30T10:00:00Z'); const H = 3600_000; const NS = 1_000_000n;
+const OVCFG = { provider: 'mockprov', model: 'm', runner_vendors: ['anthropic'] };
+async function monoScenario() {
+  const clock = { t: T0 }; const mono = { t: 5_000_000_000n };
+  const s = await mergeScenario({ clock, mono, overseerCfg: OVCFG, grantOver: { expires_at: new Date(T0 + 2 * H).toISOString() } });
+  const step = (wallMs, monoMs) => { clock.t += wallMs; mono.t += BigInt(monoMs) * NS; };
+  // one probe per method; true when the call was refused because the grant expired
+  const probe = async () => {
+    const expiredErr = (r) => r.ok === false && (r.error.code === 'grant_expired' || /expired/.test(r.error.message));
+    const push = await s.call('pushBranch', { run_id: 'r1', repo: 'acme/widgets', branch: 'task/t1', bundle_b64: 'AAAA' });
+    const pr = await s.call('openPullRequest', { run_id: 'r1' });
+    const rev = await s.call('requestReview', { run_id: 'r1' });
+    const mrg = await s.call('requestMerge', { run_id: 'r1' });
+    return { pushBranch: expiredErr(push), openPullRequest: expiredErr(pr), requestReview: expiredErr(rev), requestMerge: mrg.ok && /grant_expired/.test(chk(mrg, 'run').detail), raw: { push, pr, rev, mrg } };
+  };
+  return { ...s, clock, mono, step, probe };
+}
+const none = { pushBranch: false, openPullRequest: false, requestReview: false, requestMerge: false };
+const all = { pushBranch: true, openPullRequest: true, requestReview: true, requestMerge: true };
+const flags = (p) => ({ pushBranch: p.pushBranch, openPullRequest: p.openPullRequest, requestReview: p.requestReview, requestMerge: p.requestMerge });
+
+test('monotonic deadline: a normal run works until expiry on all four methods; at expiry all four are refused as expired', async () => {
+  const s = await monoScenario();
+  try {
+    assert.deepEqual(flags(await s.probe()), none);
+    s.step(H, H); assert.deepEqual(flags(await s.probe()), none, 'one hour in, one hour left');
+    s.step(H + 1000, H + 1000); assert.deepEqual(flags(await s.probe()), all);
+  } finally { await s.close(); }
+});
+
+test('monotonic deadline: a wall clock stepped BACK 1 h or 1 s does not make an expired run valid (the wall test alone would pass)', async () => {
+  for (const [elapsed, back] of [[2 * H + 1000, H], [2 * H + 500, 1000]]) {
+    const s = await monoScenario();
+    try {
+      s.step(elapsed, elapsed); // really a little over 2 h later: expired
+      s.clock.t -= back; // the wall clock steps backwards
+      assert.ok(s.clock.t < T0 + 2 * H, 'the wall clock now says the grant is still valid');
+      assert.deepEqual(flags(await s.probe()), all, `back ${back}`);
+    } finally { await s.close(); }
+  }
+});
+
+test('monotonic deadline: control: the same wall time with the monotonic clock NOT advanced is still valid, so the refusal above comes from the monotonic deadline', async () => {
+  const s = await monoScenario();
+  try {
+    s.step(H, 1000); // the wall clock says 1 h later, the process says 1 s later: valid on both
+    assert.deepEqual(flags(await s.probe()), none);
+  } finally { await s.close(); }
+});
+
+test('monotonic deadline: a wall clock stepped FORWARD past expiry ends the run on all four methods (fail closed)', async () => {
+  const s = await monoScenario();
+  try {
+    s.step(3 * H, 1000);
+    assert.deepEqual(flags(await s.probe()), all);
+  } finally { await s.close(); }
+});
+
+test('monotonic deadline: an openRun with a grant that has hours left stores a deadline that a backward step cannot move; the stub really steps the clock the code sees', async () => {
+  const s = await monoScenario();
+  try {
+    const before = (await s.call('requestMerge', { run_id: 'r1' })).result;
+    s.clock.t -= 1000 * H; // far into the past
+    s.mono.t += 3n * BigInt(H) * NS; // 3 h really pass
+    const after = (await s.call('requestMerge', { run_id: 'r1' })).result;
+    assert.equal(chk({ result: before }, 'run').ok, true);
+    assert.equal(chk({ result: after }, 'run').ok, false); assert.match(chk({ result: after }, 'run').detail, /grant_expired/);
+  } finally { await s.close(); }
+});
