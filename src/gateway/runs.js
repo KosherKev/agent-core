@@ -133,6 +133,11 @@ export function createRunStore(dir, { now = Date.now, fileSync = realFileSync, m
       const entries = ls.filter((l) => l.type === 'journal' && (kind === undefined || l.entry.kind === kind)).map((l) => l.entry);
       return { record, entries };
     },
+    /** The task spec text recorded for this run (the last `task_spec` line), or null. Nothing the runner sends can write this line. */
+    taskSpec(runId) {
+      const l = [...lines(runId)].reverse().find((x) => x.type === 'task_spec' && typeof x.text === 'string' && x.text.length > 0);
+      return l ? l.text : null;
+    },
     list: () => readdirSync(dir).filter((n) => n.endsWith('.jsonl')),
   };
   return Object.freeze(api);

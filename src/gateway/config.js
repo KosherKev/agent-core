@@ -13,7 +13,7 @@ export function agentHome(env = process.env) {
 
 export const configPath = (home) => join(home, 'config.json');
 
-const TOP_KEYS = ['config_version', 'socket_dir', 'socket_path', 'runner_group', 'ledger_dir', 'credentials_file', 'runs_dir', 'pid_file', 'grants_dir', 'inbox_dir', 'github', 'identities', 'allowed_peer_uids', 'providers',
+const TOP_KEYS = ['config_version', 'socket_dir', 'socket_path', 'runner_group', 'ledger_dir', 'credentials_file', 'runs_dir', 'pid_file', 'grants_dir', 'inbox_dir', 'github', 'overseer', 'identities', 'allowed_peer_uids', 'providers',
   'provider_timeout_ms', 'idle_timeout_ms', 'max_response_bytes', 'max_request_bytes', 'max_connections', 'shutdown_grace_ms', 'request_read_timeout_ms', 'request_cache_max', 'run_file_max_bytes'];
 /** Limits: [default, min, max]. All integers. */
 export const LIMITS = Object.freeze({
@@ -30,6 +30,8 @@ export const LIMITS = Object.freeze({
 /** pushBranch settings: [default, min, max] for the bundle size cap. */
 export const PUSH_MAX_BYTES = [5 * 1024 * 1024, 1024, 64 * 1024 * 1024];
 export const DEFAULT_REMOTE_BASE = 'https://github.com/';
+const OVERSEER_KEYS = ['provider', 'model', 'max_diff_bytes', 'monthly_cap_micro', 'review_ttl_seconds', 'timeout_ms'];
+const OVERSEER_LIMITS = { max_diff_bytes: [200000, 1, 2_000_000], monthly_cap_micro: [5_000_000, 0, 1_000_000_000_000], review_ttl_seconds: [3600, 1, 86400], timeout_ms: [60000, 1000, 300000] };
 const GITHUB_KEYS = ['remote_base', 'push_max_bytes', 'merge_mode', 'api_base', 'required_checks', 'checks_app_id'];
 export const DEFAULT_API_BASE = 'https://api.github.com';
 export const DEFAULT_REQUIRED_CHECKS = Object.freeze(['protect-locked-paths', 'tests']);
@@ -104,6 +106,17 @@ export function validateConfig(raw, home) {
       if (gh.push_max_bytes !== undefined && !(Number.isSafeInteger(gh.push_max_bytes) && gh.push_max_bytes >= lo && gh.push_max_bytes <= hi)) errors.push(`github.push_max_bytes must be an integer from ${lo} to ${hi}`);
     }
   }
+  const ov = raw.overseer;
+  if (ov !== undefined) {
+    if (!ov || typeof ov !== 'object' || Array.isArray(ov)) errors.push('overseer must be an object');
+    else {
+      for (const k of Object.keys(ov)) if (!OVERSEER_KEYS.includes(k)) errors.push(`unknown key "overseer.${k.slice(0, 40)}"`);
+      if ((ov.provider === undefined) !== (ov.model === undefined)) errors.push('overseer.provider and overseer.model must be given together (there are no defaults)');
+      if (ov.provider !== undefined && !(typeof ov.provider === 'string' && PROVIDER_NAME.test(ov.provider) && raw.providers && typeof raw.providers === 'object' && raw.providers[ov.provider])) errors.push('overseer.provider must name a provider listed in providers');
+      if (ov.model !== undefined && !(typeof ov.model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,120}$/.test(ov.model))) errors.push('overseer.model is not a valid model id');
+      for (const [k, [, lo, hi]] of Object.entries(OVERSEER_LIMITS)) if (ov[k] !== undefined && !(Number.isSafeInteger(ov[k]) && ov[k] >= lo && ov[k] <= hi)) errors.push(`overseer.${k} must be an integer from ${lo} to ${hi}`);
+    }
+  }
   if (isPath(raw.socket_dir) && !isAbsolute(raw.socket_dir)) errors.push('socket_dir must be an absolute path (it lives outside AGENT_HOME)');
   const grp = raw.runner_group;
   if (!(typeof grp === 'string' && GROUP_NAME.test(grp)) && !isUid(grp)) errors.push('runner_group must be a group name or a non-negative integer gid');
@@ -147,6 +160,7 @@ export function validateConfig(raw, home) {
     config_version: CONFIG_VERSION, home,
     socket_dir: socketDir, socket_path: socketPath, runner_group: raw.runner_group, ledger_dir: at(raw.ledger_dir), credentials_file: at(raw.credentials_file), runs_dir: at(raw.runs_dir), pid_file: at(raw.pid_file), grants_dir: grantsDir, inbox_dir: inboxDir,
     github: Object.freeze({ remote_base: normBase(raw.github?.remote_base ?? DEFAULT_REMOTE_BASE), push_max_bytes: raw.github?.push_max_bytes ?? PUSH_MAX_BYTES[0], merge_mode: raw.github?.merge_mode ?? 'off', api_base: new URL(raw.github?.api_base ?? DEFAULT_API_BASE).origin, required_checks: Object.freeze([...(raw.github?.required_checks ?? DEFAULT_REQUIRED_CHECKS)]), checks_app_id: raw.github?.checks_app_id ?? DEFAULT_CHECKS_APP_ID }),
+    overseer: Object.freeze({ provider: raw.overseer?.provider ?? null, model: raw.overseer?.model ?? null, ...Object.fromEntries(Object.entries(OVERSEER_LIMITS).map(([k, [d]]) => [k, raw.overseer?.[k] ?? d])) }),
     identities: Object.freeze({ gateway_uid: ids.gateway_uid, runner_uid: ids.runner_uid }),
     allowed_peer_uids: Object.freeze([...(raw.allowed_peer_uids ?? [])]),
     ...Object.fromEntries(Object.entries(LIMITS).map(([k, [d]]) => [k, raw[k] ?? d])),
