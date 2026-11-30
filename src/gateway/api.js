@@ -8,13 +8,10 @@ import { OUTCOMES, DurabilityError, RunFileTooLarge } from './runs.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { grantHash } from './grants.js';
 import { createPusher, PushError } from './push.js';
-import { createGithubClient } from './github.js';
-import { gatherFacts, evaluate, latestPush, recordMerge, buildPrBody, prTitle } from './merge.js';
-import { loadRiskTable } from './risk.js';
 
 export const GATEWAY_VERSION = 'm1a.1';
 export const NOT_IMPLEMENTED = 'not implemented in M1a';
-export const METHODS = Object.freeze(['ping', 'openRun', 'endRun', 'reserve', 'settle', 'release', 'modelCall', 'journalAppend', 'journalRead', 'pushBranch', 'openPullRequest', 'requestMerge']);
+export const METHODS = Object.freeze(['ping', 'openRun', 'endRun', 'reserve', 'settle', 'release', 'modelCall', 'journalAppend', 'journalRead', 'pushBranch', 'requestMerge']);
 
 class RequestError extends Error { constructor(code, message) { super(message); this.name = 'RequestError'; this.code = code; } }
 const bad = (m) => new RequestError('invalid_request', m);
@@ -31,11 +28,9 @@ function pick(o, keys) { const out = {}; for (const k of keys) if (o && o[k] !==
  * `transport` is the injectable provider HTTP function (tests only; the default is the real client inside proxy.js).
  * handle(request) -> response; it never throws. Every response (ok or error) for a known run carries `budget`.
  */
-export function createGatewayApi({ config, store, runs, credentials, priceTable, now = Date.now, transport, log = () => {}, makeSink, access = 'kernel-permissions', layoutInfo = () => ({}), approvals, pusher, github, riskTable, instanceId = randomBytes(16).toString('hex'), requestCacheMax = config.request_cache_max ?? 1024 }) {
+export function createGatewayApi({ config, store, runs, credentials, priceTable, now = Date.now, transport, log = () => {}, makeSink, access = 'kernel-permissions', layoutInfo = () => ({}), approvals, pusher, instanceId = randomBytes(16).toString('hex'), requestCacheMax = config.request_cache_max ?? 1024 }) {
   const redact = makeRedactor(credentials.secrets());
   const git = pusher ?? createPusher({ config, credentials, redact, log, now });
-  const gh = github ?? createGithubClient({ config, credentials });
-  const risk = riskTable === undefined ? loadRiskTable().table : riskTable;
   const open = new Map(); // run_id -> { meter, reservations: Map, inflight }
   // Bounded LRU of modelCall records, keyed run_id + request_id: { fp, done, settled }. In-flight entries are never evicted; a settled entry is evicted
   // only once its outcome is persisted, and a miss falls back to that persisted record, so eviction can never cause a second reservation or settlement.
@@ -128,7 +123,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       let model;
       if (p.provider !== undefined || p.model !== undefined) model = keyFor(p.provider, p.model);
       const meter = createMeter(p.grant, { now, priceTable, model, ledger: store.meterLedger(), runId: p.run_id, ...(makeSink ? { sink: makeSink(p.run_id) } : {}) });
-      const r = { meter, reservations: new Map(), inflight: 0, grant: structuredClone(p.grant), pushing: false, merging: false };
+      const r = { meter, reservations: new Map(), inflight: 0, grant: structuredClone(p.grant), pushing: false };
       open.set(p.run_id, r);
       try { await runs.start(p.run_id, { provider: p.provider, model: p.model }); } catch (e) { open.delete(p.run_id); try { meter.end('failed'); } catch { /* conservative: reservations stay counted */ } throw e instanceof DurabilityError ? new RequestError('request_start_not_durable', 'the run record could not be made durable on disk; the run was not opened (fail closed); use a new run_id to try again') : e; }
       return { result: { run_id: p.run_id }, run: r };
@@ -259,55 +254,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         throw e;
       } finally { r.pushing = false; r.inflight -= 1; }
     },
-    async openPullRequest(p) {
-      // The gateway opens the PR for the branch it pushed, with its own token. Nothing the runner sends reaches GitHub: the title and body are built here from recorded facts.
-      const r = run(p.run_id);
-      if (config.github.merge_mode === 'off') throw new RequestError('merge_off', 'pull requests and merges are switched off on this gateway (github.merge_mode is off); refusing');
-      if (Date.parse(r.grant.expires_at) <= now()) throw new RequestError('grant_expired', 'the grant for this run has expired; refusing');
-      const rec = latestPush(config.runs_dir, p.run_id);
-      if (!rec) throw new RequestError('no_push', 'no usable push record exists for this run; push a branch first');
-      if (!r.grant.scope?.repos?.includes(rec.repo) || rec.branch !== `task/${r.grant.task_id}`) throw new RequestError('push_not_allowed', 'the recorded push does not match the grant of this run; refusing');
-      if (r.merging) throw new RequestError('busy', 'a pull request or merge request is already in progress on this run');
-      r.merging = true; r.inflight += 1;
-      const ghFail = (e) => new RequestError('github_error', `GitHub request failed: ${typeof e?.kind === 'string' ? e.kind : 'error'}`);
-      try {
-        const owner = rec.repo.split('/')[0];
-        let pulls; try { pulls = await gh.listOpenPulls(rec.repo, owner, rec.branch); } catch (e) { throw ghFail(e); }
-        if (!Array.isArray(pulls)) throw new RequestError('github_error', 'GitHub request failed: bad_shape');
-        if (pulls.length > 1) throw new RequestError('pr_ambiguous', 'more than one open pull request exists for this branch; refusing');
-        let pr = pulls[0]; let created = false;
-        if (!pr) {
-          let info; try { info = await gh.getRepo(rec.repo); } catch (e) { throw ghFail(e); }
-          if (typeof info?.default_branch !== 'string' || !info.default_branch) throw new RequestError('github_error', 'GitHub request failed: bad_shape');
-          try { pr = await gh.createPull(rec.repo, { title: prTitle(r.grant.task_id, p.run_id), head: rec.branch, base: info.default_branch, body: buildPrBody(rec) }); } catch (e) { throw ghFail(e); }
-          created = true;
-        }
-        if (!Number.isSafeInteger(pr?.number)) throw new RequestError('github_error', 'GitHub request failed: bad_shape');
-        const url = typeof pr.html_url === 'string' ? pr.html_url : null;
-        try { recordMerge(config.runs_dir, p.run_id, { ts: new Date(now()).toISOString(), kind: 'openPullRequest', run_id: p.run_id, mode: config.github.merge_mode, repo: rec.repo, branch: rec.branch, pr: pr.number, created, head_sha: rec.head_sha, base_sha: rec.base_sha }); } catch { throw new RequestError('merge_log_failed', `the pull request ${created ? 'was opened' : 'exists'} (#${pr.number}) but the gateway could not record the call; refusing to continue`); }
-        return { result: { pr: pr.number, url, created }, run: r };
-      } finally { r.merging = false; r.inflight -= 1; }
-    },
-    async requestMerge(p) {
-      // A DECISION only: this gateway never calls a merge endpoint. Every fact is read from GitHub by the gateway; nothing comes from the caller but the run id.
-      const r = run(p.run_id);
-      if (r.merging) throw new RequestError('busy', 'a pull request or merge request is already in progress on this run');
-      r.merging = true; r.inflight += 1;
-      try {
-        const mode = config.github.merge_mode;
-        const rec = latestPush(config.runs_dir, p.run_id);
-        const b = budgetOf(r);
-        const run0 = { open: true, grant_expired: !(Date.parse(r.grant.expires_at) > now()), budget_ok: b.settled_micro + b.reserved_micro <= b.budget_micro && b.tool_calls <= b.max_tool_calls };
-        const repoOk = rec && r.grant.scope?.repos?.includes(rec.repo) && rec.branch === `task/${r.grant.task_id}`;
-        const facts = mode === 'dry_run' && repoOk ? await gatherFacts({ gh, rec }) : null;
-        const d = evaluate({ mode, run: run0, rec: repoOk ? rec : null, facts, cfg: config.github, riskTable: risk, grant: r.grant });
-        const entry = { ts: new Date(now()).toISOString(), kind: 'requestMerge', run_id: p.run_id, mode, repo: rec?.repo ?? null, branch: rec?.branch ?? null, pr: d.pr?.number ?? null, head_sha: rec?.head_sha ?? null, base_sha: rec?.base_sha ?? null,
-          pr_head_sha: facts && !facts.pr?.error ? facts.pr.head?.sha ?? null : null, pr_base_sha: facts && !facts.pr?.error ? facts.pr.base?.sha ?? null : null, default_tip: facts && typeof facts.tip === 'string' ? facts.tip : null, mergeable_state: facts && !facts.pr?.error ? facts.pr.mergeable_state ?? null : null,
-          check_runs: d.log.check_runs, paths: d.log.paths, checks: d.checks, eligible: d.eligible, would_merge: d.would_merge };
-        try { recordMerge(config.runs_dir, p.run_id, entry); } catch { throw new RequestError('merge_log_failed', 'the decision could not be recorded; no decision is returned (fail closed)'); }
-        return { result: { eligible: d.eligible, would_merge: d.would_merge, mode: d.mode, checks: d.checks, pr: d.pr }, run: r };
-      } finally { r.merging = false; r.inflight -= 1; }
-    },
+    async requestMerge() { throw new RequestError('not_implemented', NOT_IMPLEMENTED); },
   };
 
   const errorOf = (err) => {

@@ -21,9 +21,6 @@ import { DEFAULT_PRICE_FILE } from '../grant/index.js';
 import { makeRedactor } from './credentials.js';
 import { createApprovedGrants, approveGrant, preflightApprove, listApproved, revokeGrant, MAX_GRANT_FILE_BYTES } from './grants.js';
 import { validateGrant } from '../validators.js';
-import { loadRiskTable } from './risk.js';
-import { createGithubClient } from './github.js';
-import { readdirSync } from 'node:fs';
 
 export const USAGE = `usage: agent <command>
   init           create AGENT_HOME, config.json and directories (never overwrites)
@@ -37,7 +34,6 @@ export const USAGE = `usage: agent <command>
   grant approve <file> [--yes]   (gateway user only) approve a grant file; asks "approve? (y/N)" on a terminal, needs --yes without one
   grant list                     (gateway user only) approved grants: hash prefix, task_id, expires_at, expired yes/no
   grant revoke <hash>            (gateway user only) delete an approval; blocks NEW runs only, a run already open keeps running
-  merge:report                   (gateway user only) every recorded merge decision, with the PR's later state from GitHub; marks disagreements
   run, upgrade   not implemented in M1a (run is gated by doctor)`;
 
 /** True when `dir` does not exist or is not a directory (a symbolic link counts as not a directory). Other errors are not "missing". */
@@ -61,8 +57,6 @@ export async function startGateway({ home = agentHome(), getPeerUid, serverOpts 
   const redact = makeRedactor(credentials.secrets());
   const { table, error } = loadGatewayPrices(priceFile);
   if (!table) throw new Error(`price table unusable: ${error}`);
-  const risk = loadRiskTable();
-  if (!risk.table) throw new Error(`risk table unusable: ${risk.error}`);
   const store = createFileLedgerStore(config.ledger_dir, { now });
   const runs = createRunStore(config.runs_dir, { now, maxBytes: config.run_file_max_bytes });
   const runnerGid = resolveGroup(config.runner_group);
@@ -76,7 +70,7 @@ export async function startGateway({ home = agentHome(), getPeerUid, serverOpts 
     if (r.ok || !grantsDirMissing(config.grants_dir)) return r;
     return { ok: false, reason: 'the approved-grants directory is missing on the gateway', missing: true, log: `openRun refused: the approved-grants directory is missing or not a directory: ${config.grants_dir} (create it as the gateway user, mode 0700)` };
   };
-  const api = createGatewayApi({ config, riskTable: risk.table, store, runs, credentials, priceTable: table, now, transport, access, layoutInfo, approvals, instanceId, log: (l) => log(redact(l)), makeSink: (runId) => createSpendSink(join(config.runs_dir, `${runId.replace(/:/g, '_')}.spend.jsonl`), redact) });
+  const api = createGatewayApi({ config, store, runs, credentials, priceTable: table, now, transport, access, layoutInfo, approvals, instanceId, log: (l) => log(redact(l)), makeSink: (runId) => createSpendSink(join(config.runs_dir, `${runId.replace(/:/g, '_')}.spend.jsonl`), redact) });
   const gw = createGatewayServer({ api, config, getPeerUid, log: (l) => log(redact(l)), ...serverOpts });
   await gw.start();
   return { gw, api, config };
@@ -115,7 +109,7 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
         let pong = null;
         try { const r = await (deps.ping ?? ((sp) => request(sp, 'ping', {}, { timeoutMs: 3000 })))(c.socket_path); pong = r?.ok === true ? r.result : null; } catch { pong = null; }
         const up = pong !== null;
-        io.out(`home:    ${home}\nconfig:  valid (version ${c.config_version})\ngateway: ${up ? `reachable, ${pong.version}, up ${pong.uptime_ms} ms` : 'NOT reachable'} (${c.socket_path})\naccess:  ${up ? pong.access : 'unknown (gateway not reachable)'}\nmerge_mode: ${c.github.merge_mode}`);
+        io.out(`home:    ${home}\nconfig:  valid (version ${c.config_version})\ngateway: ${up ? `reachable, ${pong.version}, up ${pong.uptime_ms} ms` : 'NOT reachable'} (${c.socket_path})\naccess:  ${up ? pong.access : 'unknown (gateway not reachable)'}`);
         if (grantsDirMissing(c.grants_dir, deps.lstat)) io.out(`grants:  the approved-grants directory is MISSING (${c.grants_dir}); every openRun is refused until it exists. Create it as the gateway user: install -d -m 0700 ${c.grants_dir}`);
         if (grantsDirMissing(c.inbox_dir, deps.lstat)) io.out(`inbox:   the pushBranch inbox directory is MISSING (${c.inbox_dir}); every pushBranch is refused until it exists. Create it as the gateway user: install -d -m 0700 ${c.inbox_dir}`);
         io.out(buildReport(c.ledger_dir).lines.join('\n'));
@@ -129,7 +123,6 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
         if (failed) { io.err('ledger:report: one or more ledgers failed verification'); return EXIT.FAILED; }
         return EXIT.OK;
       }
-      case 'merge:report': return await mergeReportCommand(argv.slice(1), { home, io, deps });
       case 'grant': return await grantCommand(argv.slice(1), { home, io, deps });
       case 'run': {
         // No flag, argument or environment variable skips this. A failing doctor blocks every run.
@@ -240,47 +233,5 @@ async function grantCommand(args, { home, io, deps }) {
   } else if (!yes) return fail('there is no terminal to ask on; run it again with --yes to approve');
   const r = approveGrant({ dir, grant, now }, gd);
   io.out(r.created ? `approved ${r.hash}` : 'already approved; nothing to do');
-  return EXIT.OK;
-}
-
-/**
- * `agent merge:report`: gateway user only. Reads every <runs_dir>/*.merges.jsonl, prints one line per decision, then asks GitHub for the PR's later
- * state and marks a disagreement. A GitHub failure for a row is printed as `state unknown`. deps (tests): { getuid, github (client), readRuns }.
- */
-export async function mergeReportCommand(args, { home, io, deps }) {
-  const fail = (m) => { io.err(`agent merge:report: ${m}`); return EXIT.FAILED; };
-  if (args.length) { io.err(USAGE); return EXIT.USAGE; }
-  const loaded = loadConfig(home);
-  if (!loaded.valid) return fail(`cannot read the config (${String(loaded.errors[0]).slice(0, 150)}); this command is for the gateway user`);
-  const config = loaded.config;
-  const uid = (deps.getuid ?? (() => (typeof process.getuid === 'function' ? process.getuid() : -1)))();
-  if (uid !== config.identities.gateway_uid) return fail(`only the gateway user (uid ${config.identities.gateway_uid}) may run this; this process runs as uid ${uid}`);
-  let files;
-  try { files = readdirSync(config.runs_dir).filter((n) => n.endsWith('.merges.jsonl')).sort(); } catch { return fail('cannot read the runs directory'); }
-  let gh = deps.github;
-  let redact = (x) => x;
-  if (!gh) { try { const cred = loadCredentials(config.credentials_file); redact = makeRedactor(cred.secrets()); gh = createGithubClient({ config, credentials: cred }); } catch { gh = null; } }
-  const rows = [];
-  for (const n of files) {
-    let text; try { text = readFileSync(join(config.runs_dir, n), 'utf8'); } catch { io.out(`${n}  UNREADABLE`); continue; }
-    for (const line of text.split('\n').filter(Boolean)) { try { const e = JSON.parse(line); if (e && e.kind === 'requestMerge') rows.push(e); } catch { io.out(`${n}  UNREADABLE LINE`); } }
-  }
-  if (!rows.length) io.out('no merge decisions recorded');
-  const short = (s, k = 60) => String(s ?? '').replace(/[^A-Za-z0-9._/@+ :#()-]/g, '?').slice(0, k);
-  const states = new Map(); let disagreements = 0;
-  for (const e of rows) {
-    const failed = (Array.isArray(e.checks) ? e.checks : []).filter((c) => c && c.ok === false && c.name !== 'overseer').map((c) => short(c.name, 30));
-    let state = 'state unknown'; let note = '';
-    if (Number.isSafeInteger(e.pr) && typeof e.repo === 'string' && gh) {
-      const key = `${e.repo}#${e.pr}`;
-      if (!states.has(key)) { try { const pr = await gh.getPull(e.repo, e.pr); states.set(key, pr?.state === 'open' ? 'open' : pr?.state === 'closed' ? (pr.merged === true ? `merged by ${short(pr.merged_by?.login ?? 'unknown', 40)}` : 'closed unmerged') : 'state unknown'); } catch { states.set(key, 'state unknown'); } }
-      state = states.get(key);
-    }
-    if (e.eligible === true && state === 'closed unmerged') note = '  DISAGREE: eligible but the PR was closed unmerged';
-    if (e.eligible !== true && state.startsWith('merged by')) note = '  DISAGREE: merged though not eligible';
-    if (note) disagreements += 1;
-    io.out(redact(`${short(e.run_id, 60)}  PR ${e.pr === null || e.pr === undefined ? '-' : `#${short(e.pr, 12)}`}  eligible ${e.eligible === true ? 'yes' : 'no'}  ${failed.length ? `failed: ${failed.join(', ')}` : 'failed: none'}  ${state}${note}`));
-  }
-  if (disagreements) io.out(`${disagreements} disagreement(s)`);
   return EXIT.OK;
 }
