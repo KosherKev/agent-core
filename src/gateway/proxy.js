@@ -29,12 +29,12 @@ export class ProxyError extends Error {
  * Authorization header of this one request; it is never returned, logged or put in an error.
  * Returns { json, status, networkError }: json is the parsed body (or null), status the HTTP status (0 on a network error).
  */
-export async function callProvider({ config, credentials, provider, model, messages, maxTokens, send = globalThis.fetch, timeoutMs = 120_000, maxBytes = MAX_BODY }) {
+export async function callProvider({ config, credentials, provider, model, messages, maxTokens, temperature, send = globalThis.fetch, timeoutMs = 120_000, maxBytes = MAX_BODY }) {
   const p = config.providers[provider];
   if (!p) throw new ProxyError('provider', 'unknown provider; refusing');
   const key = credentials.get(provider);
   if (!key) throw new ProxyError('credential', 'no credential for this provider; refusing');
-  const body = { model, messages, max_tokens: maxTokens, usage: { include: true } };
+  const body = { model, messages, max_tokens: maxTokens, usage: { include: true }, ...(temperature !== undefined ? { temperature } : {}) };
   let res; let text;
   try {
     res = await send(`${p.base_url}/chat/completions`, {
