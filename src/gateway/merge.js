@@ -105,7 +105,7 @@ function comparePaths(compare) {
  * evaluate({ mode, run, rec, facts, cfg, riskTable, grant }) -> { eligible, would_merge, mode, checks, pr, log }
  * run: { open, grant_revoked?, grant_expired, budget_ok }. cfg: { required_checks, checks_app_id }. Pure: no I/O.
  */
-export function evaluate({ mode, run, rec, facts, cfg, riskTable, grant }) {
+export function evaluate({ mode, run, rec, facts, cfg, riskTable, grant, overseer = { ok: false, detail: 'not_reviewed' } }) {
   const checks = [];
   const off = mode !== 'dry_run';
   const why = [];
@@ -117,7 +117,7 @@ export function evaluate({ mode, run, rec, facts, cfg, riskTable, grant }) {
   checks.push(res('run', why.length === 0, why.length ? why.join(', ') : 'open, grant valid, within budget, dry_run'));
   if (off || !rec || !facts) {
     for (const n of MERGE_CHECKS.slice(1, -1)) checks.push(res(n, false, off ? 'skipped: merge mode is not dry_run' : 'no usable push record for this grant'));
-    checks.push(res('overseer', false, 'not_built'));
+    checks.push(res('overseer', overseer.ok === true, overseer.detail));
     return { eligible: false, would_merge: false, mode, checks, pr: null, log: { paths: [], check_runs: [] } };
   }
   const f = facts;
@@ -210,7 +210,7 @@ export function evaluate({ mode, run, rec, facts, cfg, riskTable, grant }) {
     }
     checks.push(res('risk_tier', ok, detail));
   }
-  checks.push(res('overseer', false, 'not_built'));
-  const eligible = checks.every((c) => c.ok || c.name === 'overseer');
+  checks.push(res('overseer', overseer.ok === true, overseer.detail));
+  const eligible = checks.every((c) => c.ok);
   return { eligible, would_merge: false, mode, checks, pr: pr ? { number: pr.number, url: typeof pr.html_url === 'string' ? pr.html_url : null } : null, log: { paths: pathsLog, check_runs: crLog } };
 }
