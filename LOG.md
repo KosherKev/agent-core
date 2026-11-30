@@ -1,6 +1,21 @@
 # LOG
 
 ## 2026-11-30 (Overseer review, dry-run consumer only, M1c)
+## M1c-c
+- What changed:
+  1. Config: `overseer.runner_vendors` required (non-empty, distinct, `^[a-z0-9][a-z0-9._-]{0,63}$`) whenever an `overseer` section exists; optional `providers.<x>.vendor` (same pattern); a provider's vendor is that field or its key. The frozen config carries `overseer.runner_vendors`, `overseer.vendor` and `providers.<x>.vendor`.
+  2. Enforcement: an overseer vendor listed in `runner_vendors` is invalid config (names the vendor) and `requestReview` refuses `same_vendor`; the spend-log rule now compares vendors, unknown handling unchanged.
+  3. Empty spend file: unchanged (reviewed); pinned by a test and documented.
+  4. `agent status` prints `overseer vendor:` and `overseer runner_vendors:`; doctor unchanged.
+  5. Exclusion: a `reviewing` flag on the run; `pushBranch` and `openPullRequest` are `busy` ("a review is in progress on this run; refusing"); `endRun` busy message is now "a push, merge or review call is still in flight; try again".
+  6. Docs: docs/overseer.md (declaration, why the spend log is not enough, empty spend file, empty price entry refuses startup, locked prices.json PR and (h) record, exclusion, fail-closed table), docs/gateway.md.
+- Tests added (all in test/gateway-overseer.test.js): runner_vendors config table and providers.vendor; start refusal by key and alias; review-time declared check; vendor comparison across provider keys; missing spend file; empty spend file pinned; status output; exclusion with a held provider.
+- Locked test edits: gateway-overseer.test.js (OV and the config test gain `runner_vendors`; scenario options `extra`, `cfgPatch`, `mockFactory`; new tests), gateway-helpers.js (extraProviders may carry `vendor`), gateway-m1b3b.test.js (endRun busy message text; not on the spec's list but the message the spec changes is asserted there). gateway-api and gateway-fake-github needed no edit.
+- Node versions run: 22.x and 24.x, counts in the report (Node 20 not installed here).
+- Mutation checks: removing the declared-vendor check in requestReview failed the review-time declaration test; reverting the spend-log rule to key comparison failed the vendor-comparison test; removing the review-in-flight check in pushBranch failed the exclusion test. Red-first: on main's src the config, declaration, vendor, empty-spend and status tests fail (the exclusion test hangs on its held provider, so was not run to completion).
+- Decisions taken where the spec was silent: `runner_vendors` alone (no provider/model) is valid; the review sets both `merging` and the new `reviewing` flag; `requestMerge` during a review stays refused by the existing `merging` flag; vendor names are not secrets and appear in start errors and status.
+- Not done / surprises: the review-time declared check cannot fire on a validated config (start already refuses it), it only covers a config object changed after load, so the test patches the config object.
+
 ## M1c-b
 - What changed:
   1. `agent grant approve <file> --spec <file>`: the spec is validated first (regular file, no symlink, 1..20000 bytes, UTF-8, no NUL); the prompt shows its bytes and sha256 prefix; `<hash>.spec.md` is written (temp, fsync, rename, 0600) before the approval; replacing a stored spec shows old and new prefixes; without `--spec` nothing is written or removed.

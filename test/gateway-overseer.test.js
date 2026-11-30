@@ -18,7 +18,7 @@ import { main } from '../src/gateway/cli.js';
 const OVKEY = 'sk-ov-SECRETKEY-for-tests-0123456789abcdef';
 const PRICES = parsePriceTable({ schema_version: '1', models: { 'ovp|ov-model': { input_micro_per_mtok: 1_000_000, output_micro_per_mtok: 1_000_000 } } });
 const NO_PRICES = parsePriceTable({ schema_version: '1', models: {} });
-const OV = { provider: 'ovp', model: 'ov-model' };
+const OV = { provider: 'ovp', model: 'ov-model', runner_vendors: ['anthropic'] };
 const verdictReply = (v = 'approve', reasons = ['looks fine']) => JSON.stringify({ verdict: v, reasons });
 const code = (r) => r.error?.code;
 
@@ -29,10 +29,11 @@ function patchWorld(patch = '@@ -0,0 +1 @@\n+hello\n') {
 }
 
 /** A gateway with an open run r1, a push record, a task spec, a fake GitHub and a fake overseer provider (a local mock). */
-async function scenario({ world = patchWorld(), overseer = { ...OV }, handler, priceTable = PRICES, taskSpec = 'Write docs/a.md saying hello.', runnerProvider = 'mockprov', clock, pusher, key = OVKEY } = {}) {
-  const mock = await startMock(handler ?? (() => chatOk(verdictReply(), { prompt_tokens: 1000, completion_tokens: 20 })));
+async function scenario({ world = patchWorld(), overseer = { ...OV }, handler, priceTable = PRICES, taskSpec = 'Write docs/a.md saying hello.', runnerProvider = 'mockprov', clock, pusher, key = OVKEY, extra = {}, cfgPatch, mockFactory } = {}) {
+  const mock = await (mockFactory ?? startMock)(handler ?? (() => chatOk(verdictReply(), { prompt_tokens: 1000, completion_tokens: 20 })));
   const fake = await startFakeGithub(world);
-  const t = tempHome({ github: { api_base: fake.url, merge_mode: 'dry_run' }, githubToken: TOKEN, overseer: overseer ?? undefined, extraProviders: { ovp: { base_url: mock.url, key } } });
+  const t = tempHome({ github: { api_base: fake.url, merge_mode: 'dry_run' }, githubToken: TOKEN, overseer: overseer ?? undefined, extraProviders: { ovp: { base_url: mock.url, key, ...(extra.ovpVendor ? { vendor: extra.ovpVendor } : {}) }, ...(extra.providers ?? {}) } });
+  if (cfgPatch) t.config = cfgPatch(t.config);
   const now = clock ? () => clock.t : undefined;
   const logs = [];
   const credentials = loadCredentials(t.config.credentials_file);
@@ -300,9 +301,10 @@ test('config: overseer needs provider and model together, a listed provider, and
   const home = tempHome().home;
   const v = (ov) => validateConfig({ ...base, overseer: ov }, home);
   assert.equal(validateConfig(base, home).config.overseer.provider, null);
-  const ok = v({ provider: 'mockprov', model: 'm' }); assert.equal(ok.valid, true, ok.errors?.join());
-  assert.deepEqual({ ...ok.config.overseer }, { provider: 'mockprov', model: 'm', max_diff_bytes: 200000, monthly_cap_micro: 5_000_000, review_ttl_seconds: 3600, timeout_ms: 60000 });
-  for (const bad of [{ provider: 'mockprov' }, { model: 'm' }, { provider: 'nope', model: 'm' }, { provider: 'mockprov', model: 'a b' }, { provider: 'mockprov', model: 'm', extra: 1 }, { provider: 'mockprov', model: 'm', monthly_cap_micro: -1 }, { provider: 'mockprov', model: 'm', review_ttl_seconds: 0 }, { provider: 'mockprov', model: 'm', timeout_ms: 5 }, 'x']) assert.equal(v(bad).valid, false, JSON.stringify(bad));
+  const RV = { runner_vendors: ['anthropic'] };
+  const ok = v({ provider: 'mockprov', model: 'm', ...RV }); assert.equal(ok.valid, true, ok.errors?.join());
+  assert.deepEqual({ ...ok.config.overseer, runner_vendors: [...ok.config.overseer.runner_vendors] }, { provider: 'mockprov', model: 'm', runner_vendors: ['anthropic'], vendor: 'mockprov', max_diff_bytes: 200000, monthly_cap_micro: 5_000_000, review_ttl_seconds: 3600, timeout_ms: 60000 });
+  for (const bad of [{ provider: 'mockprov', ...RV }, { model: 'm', ...RV }, { provider: 'nope', model: 'm', ...RV }, { provider: 'mockprov', model: 'a b', ...RV }, { provider: 'mockprov', model: 'm', extra: 1, ...RV }, { provider: 'mockprov', model: 'm', monthly_cap_micro: -1, ...RV }, { provider: 'mockprov', model: 'm', review_ttl_seconds: 0, ...RV }, { provider: 'mockprov', model: 'm', timeout_ms: 5, ...RV }, 'x']) assert.equal(v(bad).valid, false, JSON.stringify(bad));
 });
 
 test('the runner sees only verdict and reasons; reviews and spend are 0600 files in the runs dir', async () => {
@@ -429,4 +431,109 @@ test('an approval made before this change (no spec) still validates; openRun and
     assert.equal(rr.ok, true, JSON.stringify(rr));
     assert.equal(existsSync(specFile(s)), false);
   } finally { await s.close(); }
+});
+
+// ---------- M1c-c: declared runner vendors, review/push exclusion ----------
+import { createServer } from 'node:http';
+
+/** A fake provider whose reply is held until release(): deterministic overlap with a review in flight. */
+async function startHeldMock() {
+  const requests = []; const waiting = []; let released = false;
+  const server = createServer((req, res) => {
+    const chunks = []; req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      requests.push({ headers: req.headers, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+      const answer = () => { const o = chatOk(verdictReply(), { prompt_tokens: 100, completion_tokens: 5 }); res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(o.body)); };
+      if (released) answer(); else waiting.push(answer);
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { url: `http://127.0.0.1:${server.address().port}/v1`, requests, release: () => { released = true; waiting.splice(0).forEach((f) => f()); }, close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }) };
+}
+const until = async (f) => { for (let i = 0; i < 200 && !f(); i += 1) await new Promise((r) => setTimeout(r, 10)); assert.ok(f(), 'condition not reached'); };
+
+test('config: overseer.runner_vendors is required, non-empty, distinct, lowercase pattern; no overseer section starts as before', () => {
+  const home = tempHome().home;
+  const base = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'));
+  const v = (ov, prov) => validateConfig({ ...base, ...(prov ? { providers: { ...base.providers, ...prov } } : {}), overseer: ov }, home);
+  assert.equal(validateConfig(base, home).valid, true, 'no overseer section: unchanged');
+  const good = v({ provider: 'mockprov', model: 'm', runner_vendors: ['anthropic', 'other.v-1_x'] }); assert.equal(good.valid, true, good.errors?.join());
+  assert.deepEqual([...good.config.overseer.runner_vendors], ['anthropic', 'other.v-1_x']); assert.equal(good.config.overseer.vendor, 'mockprov');
+  for (const bad of [undefined, [], 'anthropic', ['Anthropic'], ['-x'], [''], ['a b'], ['a', 'a'], [1], ['x'.repeat(65)], null]) {
+    const r = v({ provider: 'mockprov', model: 'm', ...(bad === undefined ? {} : { runner_vendors: bad }) });
+    assert.equal(r.valid, false, JSON.stringify(bad)); assert.ok(r.errors.some((e) => e.includes('overseer.runner_vendors')), r.errors.join());
+  }
+  assert.equal(v({ runner_vendors: ['anthropic'] }).valid, true, 'declaration alone (overseer not yet chosen) is fine');
+  assert.equal(v({}).valid, false);
+  // providers.<x>.vendor
+  assert.equal(v({ provider: 'mockprov', model: 'm', runner_vendors: ['anthropic'] }, { vp: { base_url: 'http://127.0.0.1:9/v1', vendor: 'acme-1' } }).valid, true);
+  for (const bad of ['Acme', '', 'a b', 5, null]) assert.equal(v({ provider: 'mockprov', model: 'm', runner_vendors: ['anthropic'] }, { vp: { base_url: 'http://127.0.0.1:9/v1', vendor: bad } }).valid, false, String(bad));
+});
+
+test('config: an overseer vendor listed in runner_vendors refuses to start, by key and by a provider alias; a different vendor is fine', () => {
+  const home = tempHome().home;
+  const base = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'));
+  const withProv = { ...base.providers, ovr: { base_url: 'http://127.0.0.1:9/v1', vendor: 'anthropic' } };
+  const by = (provider, runner_vendors, prov = withProv) => validateConfig({ ...base, providers: prov, overseer: { provider, model: 'm', runner_vendors } }, home);
+  let r = by('ovr', ['anthropic']); assert.equal(r.valid, false); assert.ok(r.errors.some((e) => e.includes('"anthropic"') && e.includes('runner_vendors')), r.errors.join());
+  r = by('mockprov', ['mockprov']); assert.equal(r.valid, false); assert.ok(r.errors.some((e) => e.includes('"mockprov"')));
+  r = by('ovr', ['someoneelse']); assert.equal(r.valid, true, r.errors?.join()); assert.equal(r.config.overseer.vendor, 'anthropic');
+  r = by('mockprov', ['anthropic']); assert.equal(r.valid, true); assert.equal(r.config.providers.ovr.vendor, 'anthropic'); assert.equal(r.config.providers.mockprov.vendor, 'mockprov');
+});
+
+test('requestReview refuses same_vendor when the declaration lists the overseer vendor (checked again at review time), without a model call', async () => {
+  const s = await scenario({ cfgPatch: (c) => ({ ...c, overseer: { ...c.overseer, runner_vendors: ['ovp'] } }) });
+  try { const r = await review(s); assert.equal(code(r), 'same_vendor'); assert.equal(s.mock.requests.length, 0); assert.equal(s.reviews().length, 0); } finally { await s.close(); }
+});
+
+test('spend-log rule compares vendors: a run that called another provider key of the overseer vendor is same_vendor', async () => {
+  const alt = { base_url: 'http://127.0.0.1:9/v1', key: 'sk-alt-key-0123456789abcdef', vendor: 'acme' };
+  const s = await scenario({ runnerProvider: 'altkey', extra: { ovpVendor: 'acme', providers: { altkey: alt } }, overseer: { ...OV } });
+  try { const r = await review(s); assert.equal(code(r), 'same_vendor'); assert.equal(s.mock.requests.length, 0); } finally { await s.close(); }
+  // a different vendor key is allowed
+  const ok = await scenario({ runnerProvider: 'altkey', extra: { providers: { altkey: { ...alt, vendor: 'zzz' } } } });
+  try { assert.equal((await review(ok)).ok, true); } finally { await ok.close(); }
+});
+
+test('a missing spend file is still runner_vendor_unknown', async () => {
+  const s = await scenario();
+  try { rmSync(join(s.t.config.runs_dir, 'r1.spend.jsonl')); assert.equal(code(await review(s)), 'runner_vendor_unknown'); assert.equal(s.mock.requests.length, 0); } finally { await s.close(); }
+});
+
+test('an EMPTY spend file with a valid runner_vendors declaration IS reviewed: the declaration, not the spend log, is the control for runs whose calls bypass the gateway', async () => {
+  const s = await scenario({ runnerProvider: null });
+  try {
+    assert.equal(readFileSync(join(s.t.config.runs_dir, 'r1.spend.jsonl'), 'utf8'), '');
+    const r = await review(s); assert.equal(r.ok, true, JSON.stringify(r)); assert.equal(r.result.verdict, 'approve'); assert.equal(s.mock.requests.length, 1);
+  } finally { await s.close(); }
+});
+
+test('agent status shows overseer vendor and runner_vendors and no key', async () => {
+  const s = await scenario({ extra: { ovpVendor: 'acme' } });
+  try {
+    const out = []; const c = await main(['status'], { env: { AGENT_HOME: s.t.home }, io: { out: (l) => out.push(l), err: () => {} }, deps: { ping: async () => ({ ok: true, result: { version: 'x', uptime_ms: 1, access: 'a' } }) } });
+    assert.equal(c, 0); const text = out.join('\n');
+    assert.match(text, /^overseer vendor: acme$/m); assert.match(text, /^overseer runner_vendors: anthropic$/m);
+    assert.ok(!text.includes('SECRETKEY'));
+  } finally { await s.close(); }
+});
+
+test('while a review is in flight pushBranch and openPullRequest are busy, endRun says so, the review still completes, and a push works afterwards', async () => {
+  let pushes = 0; const pusher = { push: async () => { pushes += 1; return { head_sha: HEAD, base_sha: TIP, changed_paths: [], bundle_sha256: 'f'.repeat(64), locked_paths_touched: [] }; }, record() {} };
+  const s = await scenario({ pusher, mockFactory: startHeldMock });
+  try {
+    const rv = review(s);
+    await until(() => s.mock.requests.length === 1);
+    const MSG = 'a review is in progress on this run; refusing';
+    for (const [m, p] of [['pushBranch', { run_id: 'r1', repo: REPO, branch: 'task/t1', bundle_b64: 'AA==' }], ['openPullRequest', { run_id: 'r1' }]]) {
+      const r = await s.call(m, p); assert.equal(code(r), 'busy', m); assert.equal(r.error.message, MSG, m);
+    }
+    assert.equal(pushes, 0);
+    const e = await s.call('endRun', { run_id: 'r1', outcome: 'ok' });
+    assert.equal(code(e), 'busy'); assert.equal(e.error.message, 'a push, merge or review call is still in flight; try again');
+    s.mock.release();
+    const r = await rv; assert.equal(r.ok, true, JSON.stringify(r)); assert.equal(r.result.verdict, 'approve');
+    const after = await s.call('pushBranch', { run_id: 'r1', repo: REPO, branch: 'task/t1', bundle_b64: 'AA==' });
+    assert.notEqual(code(after), 'busy', JSON.stringify(after)); assert.equal(pushes, 1);
+  } finally { s.mock.release(); await s.close(); }
 });

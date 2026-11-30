@@ -150,14 +150,14 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       let model;
       if (p.provider !== undefined || p.model !== undefined) model = keyFor(p.provider, p.model);
       const meter = createMeter(p.grant, { now, priceTable, model, ledger: store.meterLedger(), runId: p.run_id, ...(makeSink ? { sink: makeSink(p.run_id) } : {}) });
-      const r = { meter, reservations: new Map(), inflight: 0, grant: structuredClone(p.grant), pushing: false, merging: false };
+      const r = { meter, reservations: new Map(), inflight: 0, grant: structuredClone(p.grant), pushing: false, merging: false, reviewing: false };
       open.set(p.run_id, r);
       try { await runs.start(p.run_id, { provider: p.provider, model: p.model }); } catch (e) { open.delete(p.run_id); try { meter.end('failed'); } catch { /* conservative: reservations stay counted */ } throw e instanceof DurabilityError ? new RequestError('request_start_not_durable', 'the run record could not be made durable on disk; the run was not opened (fail closed); use a new run_id to try again') : e; }
       return { result: { run_id: p.run_id }, run: r };
     },
     async endRun(p) {
       const r = run(p.run_id);
-      if (r.inflight > 0) throw new RequestError('busy', 'a push or merge call is still in flight; try again');
+      if (r.inflight > 0) throw new RequestError('busy', 'a push, merge or review call is still in flight; try again');
       if (!OUTCOMES.includes(p.outcome)) throw bad(`outcome must be one of ${OUTCOMES.join(', ')}`);
       r.meter.end(p.outcome); // ledger run_end; open reservations stay counted against the grant (conservative)
       runs.end(p.run_id, p.outcome);
@@ -269,6 +269,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
     async pushBranch(p) {
       // Authorised by the grant bound to an OPEN run, never by who is calling (there is no caller identity). It spends no budget and is not a metered tool call.
       const r = liveRun(p.run_id);
+      if (r.reviewing) throw new RequestError('busy', 'a review is in progress on this run; refusing');
       if (r.pushing) throw new RequestError('busy', 'a push is already in progress on this run');
       r.pushing = true; r.inflight += 1;
       try {
@@ -289,6 +290,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       const rec = latestPush(config.runs_dir, p.run_id);
       if (!rec) throw new RequestError('no_push', 'no usable push record exists for this run; push a branch first');
       if (!r.grant.scope?.repos?.includes(rec.repo) || rec.branch !== `task/${r.grant.task_id}`) throw new RequestError('push_not_allowed', 'the recorded push does not match the grant of this run; refusing');
+      if (r.reviewing) throw new RequestError('busy', 'a review is in progress on this run; refusing');
       if (r.merging) throw new RequestError('busy', 'a pull request or merge request is already in progress on this run');
       r.merging = true; r.inflight += 1;
       const ghFail = (e) => new RequestError('github_error', `GitHub request failed: ${typeof e?.kind === 'string' ? e.kind : 'error'}`);
@@ -321,15 +323,16 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       if (!rec) throw new RequestError('no_push', 'no usable push record exists for this run; push a branch first');
       if (!r.grant.scope?.repos?.includes(rec.repo) || rec.branch !== `task/${r.grant.task_id}`) throw new RequestError('push_not_allowed', 'the recorded push does not match the grant of this run; refusing');
       // vendor rule: the overseer must not be the runner's vendor, and the runner's vendor must be knowable
+      if ((ov.runner_vendors ?? []).includes(ov.vendor)) throw new RequestError('same_vendor', 'the overseer vendor is declared as a runner vendor; refusing');
       let used;
       try { used = runnerProviders(readFileSync(join(config.runs_dir, `${p.run_id.replace(/:/g, '_')}.spend.jsonl`), 'utf8')); } catch { throw new RequestError('runner_vendor_unknown', 'the providers this run called cannot be determined; refusing'); }
       if (used.unknown) throw new RequestError('runner_vendor_unknown', 'the providers this run called cannot be determined; refusing');
-      if (used.providers.has(ov.provider)) throw new RequestError('same_vendor', 'the overseer must be a different vendor from the one this run called; refusing');
+      if ([...used.providers].some((k) => (config.providers[k]?.vendor ?? k) === ov.vendor)) throw new RequestError('same_vendor', 'the overseer must be a different vendor from the one this run called; refusing');
       const key = priceKey(ov.provider, ov.model);
       const price = priceFor(priceTable, key);
       if (price === null || price === undefined) throw new RequestError('no_price', 'no trusted price for the overseer model; refusing');
       if (!credentials.get(ov.provider)) throw new RequestError('credential', 'no credential for the overseer provider; refusing');
-      r.merging = true; r.inflight += 1;
+      r.merging = true; r.reviewing = true; r.inflight += 1;
       const ghFail = (e) => new RequestError('github_error', `GitHub request failed: ${typeof e?.kind === 'string' ? e.kind : 'error'}`);
       try {
         const owner = rec.repo.split('/')[0];
@@ -383,7 +386,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         const reply = out.json?.choices?.[0]?.message?.content;
         const rv = parseVerdict(typeof reply === 'string' ? reply : null);
         return done(rv, { ...meta, input_tokens: inTok ?? 0, output_tokens: outTok ?? 0, cost_micro: cost });
-      } finally { r.merging = false; r.inflight -= 1; }
+      } finally { r.merging = false; r.reviewing = false; r.inflight -= 1; }
     },
     async requestMerge(p) {
       // A DECISION only: this gateway never calls a merge endpoint. Every fact is read from GitHub by the gateway; nothing comes from the caller but the run id.
