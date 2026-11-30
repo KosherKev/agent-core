@@ -1,16 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, readFileSync, writeFileSync, rmSync, statSync, existsSync, readdirSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync, rmSync, statSync, existsSync, readdirSync, symlinkSync, chmodSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { startFakeGithub, goodWorld, check, TOKEN, HEAD, TIP, REPO, FUTURE } from './gateway-fake-github.js';
-import { tempHome, makeGrant, approveAllIn, startMock, chatOk, FREE_MODEL, allFiles } from './gateway-helpers.js';
+import { tempHome, makeGrant, approveAllIn, writeSpecFor, startMock, chatOk, FREE_MODEL, allFiles } from './gateway-helpers.js';
 import { createGatewayApi } from '../src/gateway/api.js';
 import { createFileLedgerStore } from '../src/gateway/store.js';
 import { createRunStore } from '../src/gateway/runs.js';
 import { loadCredentials, makeRedactor } from '../src/gateway/credentials.js';
 import { createSpendSink, parsePriceTable } from '../src/grant/index.js';
-import { grantHash } from '../src/gateway/grants.js';
-import { SYSTEM_PROMPT, parseVerdict, createOverseerSpend, worstCase, overseerCheck, monthKey, readReviews } from '../src/gateway/overseer.js';
+import { grantHash, canonicalize, createApprovedGrants } from '../src/gateway/grants.js';
+import { SYSTEM_PROMPT, parseVerdict, createOverseerSpend, worstCase, overseerCheck, readGrantSpec, monthKey, readReviews } from '../src/gateway/overseer.js';
 import { validateConfig } from '../src/gateway/config.js';
 import { main } from '../src/gateway/cli.js';
 
@@ -43,7 +44,7 @@ async function scenario({ world = patchWorld(), overseer = { ...OV }, handler, p
   const o = await call('openRun', { run_id: 'r1', grant });
   if (!o.ok) throw new Error(JSON.stringify(o));
   if (runnerProvider) { const rr = await call('reserve', { run_id: 'r1', provider: runnerProvider, model: FREE_MODEL, input: [{ role: 'user', content: 'x' }] }); if (!rr.ok) throw new Error(JSON.stringify(rr)); }
-  if (taskSpec) appendFileSync(join(t.config.runs_dir, 'r1.jsonl'), `${JSON.stringify({ type: 'task_spec', text: taskSpec })}\n`);
+  if (taskSpec) writeSpecFor(t.config, grant, taskSpec);
   const record = { ts: '2026-11-29T00:00:00.000Z', run_id: 'r1', repo: REPO, branch: 'task/t1', head_sha: HEAD, base_sha: TIP, changed_paths: ['docs/a.md'], bundle_sha256: 'f'.repeat(64) };
   writeFileSync(join(t.config.runs_dir, 'r1.pushes.jsonl'), `${JSON.stringify(record)}\n`, { mode: 0o600 });
   const reviews = () => readReviews(t.config.runs_dir, 'r1');
@@ -62,7 +63,7 @@ test('requestReview approve: one review line, requestMerge overseer ok and eligi
     const r = await review(s);
     assert.equal(r.ok, true, JSON.stringify(r)); assert.deepEqual(r.result, { verdict: 'approve', reasons: ['looks fine'] });
     const l = lastLine(s);
-    assert.deepEqual(Object.keys(l).sort(), ['base_sha', 'branch', 'cost_micro', 'diff_sha256', 'head_sha', 'input_tokens', 'model', 'output_tokens', 'prompt_sha256', 'provider', 'reasons', 'repo', 'run_id', 'ts', 'verdict']);
+    assert.deepEqual(Object.keys(l).sort(), ['base_sha', 'branch', 'cost_micro', 'diff_sha256', 'head_sha', 'input_tokens', 'model', 'output_tokens', 'prompt_sha256', 'provider', 'reasons', 'repo', 'run_id', 'spec_sha256', 'ts', 'verdict']);
     assert.equal(l.head_sha, HEAD); assert.equal(l.verdict, 'approve'); assert.equal(l.provider, 'ovp'); assert.equal(l.model, 'ov-model');
     assert.equal(l.input_tokens, 1000); assert.equal(l.output_tokens, 20); assert.equal(l.cost_micro, 1020); assert.match(l.prompt_sha256, /^[0-9a-f]{64}$/); assert.match(l.diff_sha256, /^[0-9a-f]{64}$/);
     assert.equal(statSync(s.reviewsFile).mode & 0o777, 0o600);
@@ -316,13 +317,116 @@ test('the runner sees only verdict and reasons; reviews and spend are 0600 files
 
 test('overseerCheck: no record, a line for another head, a line with no verdict and a bad timestamp are all not ok', () => {
   const rec = { head_sha: HEAD }; const now = Date.parse('2026-11-30T12:00:00Z'); const ts = '2026-11-30T11:59:00.000Z';
-  const c = (reviews) => overseerCheck({ rec, reviews, now, ttlSeconds: 3600 });
+  const spec = { ok: true, sha256: 'a'.repeat(64) };
+  const c = (reviews) => overseerCheck({ rec, reviews, now, ttlSeconds: 3600, spec });
   assert.equal(overseerCheck({ rec: null, reviews: [], now, ttlSeconds: 1 }).detail, 'not_reviewed');
   assert.equal(c([]).detail, 'not_reviewed'); assert.equal(c([{ head_sha: 'z', verdict: 'approve', ts }]).detail, 'not_reviewed');
-  assert.equal(c([{ head_sha: HEAD, verdict: 'approve', ts }]).ok, true);
+  assert.equal(c([{ head_sha: HEAD, verdict: 'approve', ts, spec_sha256: spec.sha256 }]).ok, true);
   assert.equal(c([{ head_sha: HEAD, verdict: 'approve', ts, error: 'x' }]).detail, 'unavailable');
   assert.equal(c([{ head_sha: HEAD, ts }]).detail, 'unavailable');
   assert.equal(c([{ head_sha: HEAD, verdict: 'approve', ts: 'garbage' }]).detail, 'expired');
   assert.equal(c([{ head_sha: HEAD, verdict: 'approve', ts: '2026-11-30T12:05:00.000Z' }]).detail, 'expired'); // from the future
   assert.equal(c([{ head_sha: HEAD, verdict: 'maybe', ts }]).detail, 'unavailable');
+});
+
+// ---------- M1c-b: the task spec is the text Kevin approved with the grant ----------
+const specFile = (s) => join(s.t.config.grants_dir, `${grantHash(s.grant)}.spec.md`);
+const sha = (x) => createHash('sha256').update(x).digest('hex');
+
+test('readGrantSpec: a good file returns text, sha256 and bytes; a missing file is no_task_spec; every doubt is task_spec_unsafe', () => {
+  const s0 = tempHome(); const grant = makeGrant({ task_id: 't1' });
+  const dir = s0.config.grants_dir; const f = join(dir, `${grantHash(grant)}.spec.md`);
+  const rd = (deps = {}) => readGrantSpec({ grantsDir: dir, grant, ...deps });
+  assert.deepEqual(rd(), { ok: false, code: 'no_task_spec' });
+  writeFileSync(f, 'héllo spec\n', { mode: 0o600 });
+  assert.deepEqual(rd(), { ok: true, text: 'héllo spec\n', sha256: sha(Buffer.from('héllo spec\n')), bytes: 12 });
+  const unsafe = { ok: false, code: 'task_spec_unsafe' };
+  assert.deepEqual(rd({ getuid: () => process.getuid() + 1 }), unsafe, 'wrong owner');
+  for (const mode of [0o620, 0o602, 0o666]) { chmodSync(f, mode); assert.deepEqual(rd(), unsafe, `mode ${mode.toString(8)}`); }
+  chmodSync(f, 0o640); assert.equal(rd().ok, true, 'group read only is allowed');
+  chmodSync(f, 0o600);
+  writeFileSync(f, 'a\0b', { mode: 0o600 }); assert.deepEqual(rd(), unsafe, 'NUL');
+  writeFileSync(f, Buffer.from([0xff, 0xfe, 0x41]), { mode: 0o600 }); assert.deepEqual(rd(), unsafe, 'invalid UTF-8');
+  writeFileSync(f, 'x'.repeat(20001), { mode: 0o600 }); assert.deepEqual(rd(), unsafe, 'oversize');
+  writeFileSync(f, 'x'.repeat(20000), { mode: 0o600 }); assert.equal(rd().ok, true, '20000 bytes is allowed');
+  writeFileSync(f, '', { mode: 0o600 }); assert.deepEqual(rd(), unsafe, 'empty');
+  rmSync(f); const target = join(dir, 'elsewhere'); writeFileSync(target, 'real text', { mode: 0o600 }); symlinkSync(target, f);
+  assert.deepEqual(rd(), unsafe, 'symlink');
+});
+
+test('requestReview with an unsafe spec file blocks task_spec_unsafe without calling the model, and logs nothing from the file', async () => {
+  const MARK = 'SPEC-SECRET-MARKER';
+  const s = await scenario({ taskSpec: MARK });
+  try {
+    chmodSync(specFile(s), 0o666);
+    const r = await review(s);
+    assert.deepEqual(r.result, { verdict: 'block', reasons: ['task_spec_unsafe'] });
+    assert.equal(s.mock.requests.length, 0);
+    assert.ok(!readFileSync(s.reviewsFile, 'utf8').includes(MARK)); assert.ok(!JSON.stringify(s.logs).includes(MARK));
+    assert.equal(lastLine(s).spec_sha256, null);
+  } finally { await s.close(); }
+});
+
+test('spec text reaches the model only in the delimited user block; the review line holds spec_sha256 but never the text', async () => {
+  const MARK = 'SPEC-TEXT-MARKER write docs/a.md';
+  const s = await scenario({ taskSpec: MARK });
+  try {
+    const r = await review(s); assert.equal(r.ok, true);
+    const [sys, user] = s.mock.requests[0].body.messages;
+    assert.ok(!sys.content.includes(MARK)); assert.ok(user.content.includes(MARK));
+    assert.equal(lastLine(s).spec_sha256, sha(MARK));
+    assert.ok(!readFileSync(s.reviewsFile, 'utf8').includes(MARK)); assert.ok(!JSON.stringify(s.logs).includes(MARK)); assert.ok(!JSON.stringify(r).includes(MARK));
+  } finally { await s.close(); }
+});
+
+test('a review is stale once the spec changes: spec_changed; restoring the same spec is ok again; deleting it is not ok', async () => {
+  const s = await scenario({ taskSpec: 'spec A' });
+  try {
+    assert.equal((await review(s)).ok, true);
+    assert.deepEqual(check(await merge(s), 'overseer'), { name: 'overseer', ok: true, detail: 'approved' });
+    writeFileSync(specFile(s), 'spec B', { mode: 0o600 });
+    let m = await merge(s); assert.deepEqual(check(m, 'overseer'), { name: 'overseer', ok: false, detail: 'spec_changed' }); assert.equal(m.result.eligible, false);
+    writeFileSync(specFile(s), 'spec A', { mode: 0o600 });
+    assert.equal(check(await merge(s), 'overseer').ok, true);
+    chmodSync(specFile(s), 0o666); assert.equal(check(await merge(s), 'overseer').detail, 'spec_changed', 'unsafe now counts as changed');
+    chmodSync(specFile(s), 0o600);
+    rmSync(specFile(s));
+    m = await merge(s); assert.equal(check(m, 'overseer').ok, false); assert.equal(check(m, 'overseer').detail, 'spec_changed'); assert.equal(m.result.eligible, false);
+    // a fresh review against spec B is ok for B
+    writeFileSync(specFile(s), 'spec B', { mode: 0o600 });
+    assert.equal((await review(s)).ok, true); assert.equal(check(await merge(s), 'overseer').ok, true);
+  } finally { await s.close(); }
+});
+
+test('overseerCheck unit: the spec_sha256 comparison, a missing spec and a review made with none', () => {
+  const rec = { head_sha: 'h' }; const ts = new Date(1000).toISOString();
+  const ok = { ts, head_sha: 'h', verdict: 'approve', spec_sha256: 'a'.repeat(64) };
+  const run = (extra) => overseerCheck({ rec, reviews: [ok], now: 2000, ttlSeconds: 3600, ...extra });
+  assert.equal(run({ spec: { ok: true, sha256: 'a'.repeat(64) } }).ok, true);
+  assert.equal(run({ spec: { ok: true, sha256: 'b'.repeat(64) } }).detail, 'spec_changed');
+  assert.equal(run({ spec: { ok: false, code: 'no_task_spec' } }).detail, 'spec_changed');
+  assert.equal(run({}).detail, 'spec_changed');
+  assert.equal(overseerCheck({ rec, reviews: [{ ...ok, spec_sha256: null }], now: 2000, ttlSeconds: 3600, spec: { ok: true, sha256: 'a'.repeat(64) } }).detail, 'spec_changed');
+});
+
+test('a task_spec line in the run record is ignored: there is one source, the approved spec file', async () => {
+  const s = await scenario({ taskSpec: null });
+  try {
+    appendFileSync(join(s.t.config.runs_dir, 'r1.jsonl'), `${JSON.stringify({ type: 'task_spec', text: 'RUNNER-SPEC' })}\n`);
+    const r = await review(s);
+    assert.deepEqual(r.result, { verdict: 'block', reasons: ['no_task_spec'] }); assert.equal(s.mock.requests.length, 0);
+  } finally { await s.close(); }
+});
+
+test('an approval made before this change (no spec) still validates; openRun and a live run behave as before', async () => {
+  const s = await scenario({ taskSpec: null });
+  try {
+    // the approval file is byte for byte the canonical grant, with no sibling; its name is the old hash
+    assert.equal(readFileSync(join(s.t.config.grants_dir, `${grantHash(s.grant)}.json`), 'utf8'), canonicalize(s.grant));
+    assert.equal(createApprovedGrants(s.t.config.grants_dir).check(s.grant).ok, true);
+    assert.equal((await s.call('ping', {})).ok, true);
+    const rr = await s.call('reserve', { run_id: 'r1', provider: 'mockprov', model: FREE_MODEL, input: [{ role: 'user', content: 'y' }] });
+    assert.equal(rr.ok, true, JSON.stringify(rr));
+    assert.equal(existsSync(specFile(s)), false);
+  } finally { await s.close(); }
 });

@@ -368,9 +368,9 @@ test('agent grant list: one line per approval with hash prefix, task_id, expires
   await cli(t, ['grant', 'approve', grantFile(live), '--yes']); await cli(t, ['grant', 'approve', grantFile(old), '--yes']);
   const lines = (await cli(t, ['grant', 'list'])).out.split('\n');
   assert.equal(lines.length, 2);
-  assert.ok(lines.some((l) => l.startsWith(grantHash(live).slice(0, 12)) && l.includes('live-task') && l.endsWith('expired no')));
+  assert.ok(lines.some((l) => l.startsWith(grantHash(live).slice(0, 12)) && l.includes('live-task') && l.includes('expired no')));
   const later = (await cli(t, ['grant', 'list'], { now: () => Date.parse('2026-12-05T00:00:00Z') })).out;
-  assert.ok(later.split('\n').some((l) => l.includes('old-task') && l.endsWith('expired yes')));
+  assert.ok(later.split('\n').some((l) => l.includes('old-task') && l.includes('expired yes')));
 });
 
 test('agent grant revoke: deletes by hash or unique prefix, says it blocks new runs only, refuses unknown and ambiguous', async () => {
@@ -394,7 +394,7 @@ test('agent grant revoke: deletes by hash or unique prefix, says it blocks new r
 });
 
 test('USAGE documents the three grant commands', () => {
-  for (const s of ['grant approve <file> [--yes]', 'grant list', 'grant revoke <hash>']) assert.ok(USAGE.includes(s), s);
+  for (const s of ['grant approve <file> [--spec <file>] [--yes]', 'grant list', 'grant revoke <hash>']) assert.ok(USAGE.includes(s), s);
 });
 
 // ---------- doctor (d) ----------
