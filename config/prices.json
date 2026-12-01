@@ -1,4 +1,13 @@
 {
   "schema_version": "1",
-  "models": {}
+  "models": {
+    "groq|openai/gpt-oss-120b": {
+      "input_micro_per_mtok": 150000,
+      "output_micro_per_mtok": 750000
+    },
+    "xai|grok-4.3": {
+      "input_micro_per_mtok": 1250000,
+      "output_micro_per_mtok": 2500000
+    }
+  }
 }
