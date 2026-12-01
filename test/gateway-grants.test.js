@@ -373,11 +373,11 @@ test('agent grant list: one line per approval with hash prefix, task_id, expires
   assert.ok(later.split('\n').some((l) => l.includes('old-task') && l.includes('expired yes')));
 });
 
-test('agent grant revoke: deletes by hash or unique prefix, says it blocks new runs only, refuses unknown and ambiguous', async () => {
+test('agent grant revoke: deletes by hash or unique prefix, says it refuses new runs and the calls of an open run, refuses unknown and ambiguous', async () => {
   const t = tempHome(); const a = g(); const b = g();
   await cli(t, ['grant', 'approve', grantFile(a), '--yes']); await cli(t, ['grant', 'approve', grantFile(b), '--yes']);
   const r = await cli(t, ['grant', 'revoke', grantHash(a)]);
-  assert.equal(r.code, EXIT.OK); assert.match(r.out, /revoked /); assert.match(r.out, /blocks NEW runs/i); assert.match(r.out, /does not stop a run that is already open/);
+  assert.equal(r.code, EXIT.OK); assert.match(r.out, /revoked /); assert.match(r.out, /refuses new runs/i); assert.match(r.out, /refuses the calls of a run already open \(grant_revoked\)/);
   assert.equal(createApprovedGrants(t.config.grants_dir).check(a).ok, false);
   assert.equal((await cli(t, ['grant', 'revoke', grantHash(a)])).code, EXIT.FAILED);
   assert.equal((await cli(t, ['grant', 'revoke', 'zz'])).code, EXIT.FAILED);

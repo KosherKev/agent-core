@@ -1,5 +1,21 @@
 # LOG
 
+## M1b-6
+- What changed:
+  1. `merge:resolve --merged` reads the PR with `getPull` (client built from the config and the credentials file, or injected through `deps.github`) and requires `merged:true` and `merge_commit_sha` equal to `--sha`; a mismatch (not merged, sha differs) or a GitHub failure refuses with a message naming the part and writes nothing; no token or body is printed. `--unverified` skips the read and records `sha_verified:false`; the default line carries `sha_verified:true`. `merge:report` prints `(operator-supplied, verified)` or `(operator-supplied, UNVERIFIED)`. `--not-merged` is unchanged (and refuses `--unverified`).
+  2. Every `requestMerge` decision line carries `config_mode`; `merge:report` prints it when it differs from `mode`.
+  3. `would_merge` is true exactly for an eligible decision on a listed repo with live configured and no hold (log and returned object); false otherwise.
+  4. Report rows: see "Not done / surprises". Decision rows now show `HOLD: <reason>` and `config_mode` where they differ.
+  5. `merge:hold` usage line reworded; docs/gateway.md already said `merge_hold`.
+  6. `grant revoke` message and usage line reworded to what happens: new runs refused, the calls of an open run refused (`grant_revoked`), spec file removed; only ending the run and reading its journal still work.
+  7. docs/merge-runbook.md (verification, `--unverified`, wait for checks) and docs/gateway.md (decision lines, resolve).
+- Tests added: `test/gateway-m1b6.test.js` (8 tests, not locked).
+- Locked test edits: `test/gateway-grants.test.js` (the revoke message assertions); `test/gateway-m1b4.test.js` and `test/gateway-m1b5.test.js` (the resolve calls that wrote a sha now pass `--unverified`, because their injected GitHub client says the PR is open; m1b5 expects `(operator-supplied, UNVERIFIED)`).
+- Node versions run: 22.23.5: tests 1022, pass 1022, fail 0; 24.22.3: tests 1022, pass 1022, fail 0; gateway-m1b6 repeated 50 times on each, 0 failures
+- Mutation checks (each turned a test in gateway-m1b6 red): skip the GitHub verification (the refusal test); accept a differing sha (the same test); drop `config_mode` (config_mode, live-hold and report-row tests); force `would_merge` false in live (the would_merge test); drop the `HOLD:` marker from the report row, which is what separates the two decision rows (the report-row test).
+- Decisions taken where the spec was silent: a resolve whose attempt record has no repo or PR number is refused unless `--unverified`; `--unverified` with `--not-merged` is a usage error; `would_merge` for a merged-run replay stays false (it makes no decision); revoke text says only ending the run and reading its journal still work, because those two methods do not re-check approval.
+- Not done / surprises: (a) `endRun`, `journalRead` and `ping` do not re-check approval (by design, so a revoked run can be ended); `requestMerge` does not throw but logs a decision with a failed `run` check. No code changed. (b) I could not reproduce a literally doubled report row: an openPullRequest line plus one requestMerge line prints one decision row (plus the LIVE MERGE row on a live merge, a different line). The shape that gave two identical-looking rows is a held (refused) requestMerge followed by a merging one on the same run. Rows now carry `config_mode` and `HOLD: <reason>`, so they differ; if the proof's duplicate was something else it is not fixed, and the test cannot be shown red on old code for any other shape. (c) Node 20 not run.
+
 ## M1b-5
 - What changed:
   1. `requestMerge` in live mode with a hold file refuses `merge_hold` ("merging is on hold (merge.hold exists); refusing") after appending its decision line (with the hold reason); `dry_run` and `off` ignore the file; the late-hold check in `liveMerge` stays. Docs reworded (no "behaves as dry_run" for the hold).
