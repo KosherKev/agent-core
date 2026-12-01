@@ -18,7 +18,7 @@ For Kevin. Everything here is a hand step on the gateway machine, as the gateway
 Signs: `agent merge:report` prints `*** UNKNOWN MERGE OUTCOME: run <id> ...`; `requestMerge` answers `merge_outcome_unknown` or `merge_unconfirmed`; a `merge.hold` file exists with reason `merge_unconfirmed`. It means a merge call was sent (or may have been) and the gateway could not record or confirm the result. All merging is blocked until you resolve it.
 1. Do not retry and do not delete files.
 2. Look at the PR on GitHub (the report line names the run, repo and PR). Is it merged? If merged, note the merge commit sha, and check its first parent is the default branch tip from before (the `prev_main_sha` in the `merge_attempt` line).
-3. Record the fact: `agent merge:resolve <run_id> --merged --sha <40 lowercase hex of the merge commit> --note "<what you saw>"` or `agent merge:resolve <run_id> --not-merged --note "<what you saw>"`. `--merged` without a valid sha, or `--not-merged` with one, is a usage error and writes nothing. The resolution line carries `merge_commit_sha` and `resolved_by: "operator"`, and `merge:report` shows the sha with `(operator-supplied)`. A `--merged` resolution counts against the daily cap; a `--not-merged` one does not.
+3. Record the fact: `agent merge:resolve <run_id> --merged --sha <40 lowercase hex of the merge commit> --note "<what you saw>"` or `agent merge:resolve <run_id> --not-merged --note "<what you saw>"`. `--merged` without a valid sha, or `--not-merged` with one, is a usage error and writes nothing. The resolution line carries `merge_commit_sha` and `resolved_by: "operator"`, and `merge:report` shows the sha with `(operator-supplied)`. Since M1b-6 `--merged` is checked against GitHub: the gateway reads the pull request (read only, the same client as the gateway) and refuses, writing nothing, if GitHub says it is not merged, if the sha differs from the PR's `merge_commit_sha`, or if GitHub cannot be reached. `--unverified` skips that read (for example while GitHub is down); the line then carries `sha_verified:false` and `merge:report` prints `(operator-supplied, UNVERIFIED)`; verified lines print `(operator-supplied, verified)`. A `--merged` resolution counts against the daily cap; a `--not-merged` one does not.
 4. If the result is wrong or you do not want the change, revert by hand (below).
 5. `agent merge:release` removes the hold file (it refuses while anything is still unresolved; `--force` removes the hold but unresolved outcomes keep blocking merges until resolved).
 
@@ -28,6 +28,9 @@ The gateway cannot revert. It has no revert method, no new git write path and no
 2. On a fresh branch from the current main: `git fetch origin && git switch -c revert-<short-sha> origin/main && git revert -m 1 <merge_commit_sha>`. (`-m 1` keeps the first parent, the main line, which the gateway verified.)
 3. Push the branch and open a pull request. Let the required checks run (`tests`, `protect-locked-paths`).
 4. Merge it as an operator: when the revert touches locked paths the guard fails and an operator with bypass merges it. Never through the gateway.
+
+## Judging a decision
+Call `requestMerge` only after the required checks have completed. A call made while CI is still running reports `not_completed: tests` on the `checks` check; the check is right, and the decision means something only once `tests` and `protect-locked-paths` have finished.
 
 ## The daily cap
 `github.max_merges_per_day` (default 3) is counted per UTC day across all run logs. It counts confirmed merges, every `merge_attempt` that has no result yet (an unresolved attempt counts, conservatively), and `--merged` resolutions. A `--not-merged` resolution stops an attempt counting. The day rolls over at 00:00 UTC.

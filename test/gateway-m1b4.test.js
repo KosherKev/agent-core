@@ -340,7 +340,7 @@ test('crash safety: an unknown outcome resolved as merged counts as a merge (and
     const r = await mergeCall(s); assert.equal(r.error.code, 'merge_unconfirmed');
     assert.ok(readHold(s.config.home));
     assert.equal((await cli(s, ['merge:release'])).code, EXIT.FAILED, 'a merge_unconfirmed result is unresolved');
-    assert.equal((await cli(s, ['merge:resolve', 'r1', '--merged', '--sha', MERGE_SHA, '--note', 'merged by hand on GitHub'])).code, EXIT.OK);
+    assert.equal((await cli(s, ['merge:resolve', 'r1', '--merged', '--sha', MERGE_SHA, '--unverified', '--note', 'merged by hand on GitHub'])).code, EXIT.OK);
     assert.equal(countForDay(scanMerges(s.config.runs_dir), dayKey(Date.now())), 1);
     assert.equal((await cli(s, ['merge:release'])).code, EXIT.OK);
   } finally { await s.close(); }

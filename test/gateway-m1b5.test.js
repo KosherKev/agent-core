@@ -74,12 +74,12 @@ test('merge:resolve: --merged needs a 40 lowercase hex --sha, --not-merged takes
     const bad = [['--merged'], ['--merged', '--sha', 'abc1234'], ['--merged', '--sha', MERGE_SHA.toUpperCase()], ['--merged', '--sha', `${MERGE_SHA}0`], ['--merged', '--sha', '--note', 'x'], ['--not-merged', '--sha', MERGE_SHA]];
     for (const f of bad) { const r = await cli(s, ['merge:resolve', 'r1', ...f, '--note', 'x']); assert.equal(r.code, EXIT.USAGE, f.join(' ')); }
     assert.equal(JSON.stringify(s.lines()), before, 'nothing was written');
-    const good = await cli(s, ['merge:resolve', 'r1', '--merged', '--sha', MERGE_SHA, '--note', 'merged on GitHub']);
+    const good = await cli(s, ['merge:resolve', 'r1', '--merged', '--sha', MERGE_SHA, '--unverified', '--note', 'merged on GitHub']);
     assert.equal(good.code, EXIT.OK, good.err);
     const res = s.lines().find((l) => l.kind === 'merge_resolution');
     assert.equal(res.merge_commit_sha, MERGE_SHA); assert.equal(res.resolved_by, 'operator'); assert.equal(res.merged, true);
     const rep = await cli(s, ['merge:report']);
-    assert.match(rep.out, new RegExp(`merge_commit_sha ${MERGE_SHA} \\(operator-supplied\\)`));
+    assert.match(rep.out, new RegExp(`merge_commit_sha ${MERGE_SHA} \\(operator-supplied, UNVERIFIED\\)`));
     assert.doesNotMatch(rep.out, /resolved by operator\)/);
   } finally { await s.close(); }
 });

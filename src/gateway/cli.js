@@ -40,11 +40,11 @@ export const USAGE = `usage: agent <command>
   gateway        run the gateway (as the gateway user)
   grant approve <file> [--spec <file>] [--yes]   (gateway user only) approve a grant file (and store the task spec the overseer reads); asks "approve? (y/N)" on a terminal, needs --yes without one
   grant list                     (gateway user only) approved grants: hash prefix, task_id, expires_at, expired yes/no, spec or no spec
-  grant revoke <hash>            (gateway user only) delete an approval and its spec; blocks NEW runs only, a run already open keeps running
+  grant revoke <hash>            (gateway user only) delete an approval and its spec; new runs and the calls of an open run are then refused (grant_revoked)
   merge:report                   (gateway user only) every recorded merge decision, with the PR's later state from GitHub; marks disagreements; lists live merges, unknown outcomes and the hold state
-  merge:hold [reason]            (gateway user only) stop all live merging now (creates merge.hold; live calls then behave as dry_run)
+  merge:hold [reason]            (gateway user only) stop all live merging now (creates merge.hold; live requestMerge calls are then refused with merge_hold)
   merge:release [--force]        (gateway user only) remove merge.hold; refuses while a merge with an unknown outcome is unresolved
-  merge:resolve <run_id> (--merged --sha <40 hex> | --not-merged) --note <text>   (gateway user only) record what happened to a merge whose outcome was unknown
+  merge:resolve <run_id> (--merged --sha <40 hex> [--unverified] | --not-merged) --note <text>   (gateway user only) record what happened to a merge whose outcome was unknown
   run, upgrade   not implemented in M1a (run is gated by doctor)`;
 
 /** True when `dir` does not exist or is not a directory (a symbolic link counts as not a directory). Other errors are not "missing". */
@@ -238,7 +238,7 @@ async function grantCommand(args, { home, io, deps }) {
     revokeGrant(dir, hits[0].hash, gd);
     io.out(`revoked ${hits[0].hash}`);
     try { if (removeSpec(dir, hits[0].hash, gd)) io.out('removed its spec file'); } catch { io.err('agent grant: the approval was revoked but its spec file could not be removed; delete it by hand'); }
-    io.out('This blocks NEW runs with this grant only. It does not stop a run that is already open; that run keeps its budget until it ends.');
+    io.out('This refuses new runs with this grant, and refuses the calls of a run already open (grant_revoked); only ending the run and reading its journal still work. The grant\'s spec file is removed.');
     return EXIT.OK;
   }
   // approve
@@ -300,7 +300,7 @@ export async function mergeReportCommand(args, { home, io, deps }) {
   let scan = null; try { scan = scanMerges(config.runs_dir); } catch { io.out('MERGE RECORDS UNREADABLE: unknown outcomes cannot be listed'); }
   if (scan) {
     for (const a of [...scan.pending.map((x) => ({ ...x, what: 'attempt with no result' })), ...scan.unconfirmed.map((x) => ({ ...x, what: 'merge_unconfirmed' }))]) io.out(`*** UNKNOWN MERGE OUTCOME: run ${String(a.run_id).replace(/[^A-Za-z0-9._:-]/g, '?').slice(0, 100)}  PR ${a.pr ?? '-'}  ${a.what}  since ${String(a.ts).slice(0, 30)}  resolve with agent merge:resolve`);
-    for (const m of scan.merged) io.out(`LIVE MERGE: run ${String(m.run_id).replace(/[^A-Za-z0-9._:-]/g, '?').slice(0, 100)}  ${String(m.repo ?? '-').replace(/[^A-Za-z0-9._/-]/g, '?').slice(0, 100)} PR ${m.pr ?? '-'}  merge_commit_sha ${m.merge_commit_sha ? `${m.merge_commit_sha}${m.resolved ? ' (operator-supplied)' : ''}` : 'unknown (resolved by operator)'}  prev_main_sha ${m.prev_main_sha ?? 'unknown'}  ${String(m.ts).slice(0, 30)}`);
+    for (const m of scan.merged) io.out(`LIVE MERGE: run ${String(m.run_id).replace(/[^A-Za-z0-9._:-]/g, '?').slice(0, 100)}  ${String(m.repo ?? '-').replace(/[^A-Za-z0-9._/-]/g, '?').slice(0, 100)} PR ${m.pr ?? '-'}  merge_commit_sha ${m.merge_commit_sha ? `${m.merge_commit_sha}${m.resolved ? (m.sha_verified === true ? ' (operator-supplied, verified)' : ' (operator-supplied, UNVERIFIED)') : ''}` : 'unknown (resolved by operator)'}  prev_main_sha ${m.prev_main_sha ?? 'unknown'}  ${String(m.ts).slice(0, 30)}`);
   }
   const hold = readHold(config.home);
   if (hold || config.github.merge_mode === 'live') io.out(`merge hold: ${hold ? `ON (${hold.reason}${hold.ts ? `, since ${hold.ts}` : ''})` : 'none'}`);
@@ -316,6 +316,7 @@ export async function mergeReportCommand(args, { home, io, deps }) {
     const failed = (Array.isArray(e.checks) ? e.checks : []).filter((c) => c && c.ok === false && c.name !== 'overseer').map((c) => short(c.name, 30));
     const ovc = (Array.isArray(e.checks) ? e.checks : []).find((c) => c && c.name === 'overseer');
     const ovOut = ovc ? (ovc.ok === true ? 'approved' : short(ovc.detail ?? 'unknown', 30)) : 'n/a';
+    const extra = `${typeof e.config_mode === 'string' && e.config_mode !== e.mode ? `  config_mode ${short(e.config_mode, 10)}` : ''}${typeof e.hold === 'string' ? `  HOLD: ${short(e.hold, 60)}` : ''}`;
     let state = 'state unknown'; let note = '';
     if (Number.isSafeInteger(e.pr) && typeof e.repo === 'string' && gh) {
       const key = `${e.repo}#${e.pr}`;
@@ -325,7 +326,7 @@ export async function mergeReportCommand(args, { home, io, deps }) {
     if (e.eligible === true && state === 'closed unmerged') note = '  DISAGREE: eligible but the PR was closed unmerged';
     if (e.eligible !== true && state.startsWith('merged by')) note = '  DISAGREE: merged though not eligible';
     if (note) disagreements += 1;
-    io.out(redact(`${short(e.run_id, 60)}  PR ${e.pr === null || e.pr === undefined ? '-' : `#${short(e.pr, 12)}`}  eligible ${e.eligible === true ? 'yes' : 'no'}  ${failed.length ? `failed: ${failed.join(', ')}` : 'failed: none'}  overseer ${ovOut}  ${state}${note}`));
+    io.out(redact(`${short(e.run_id, 60)}  PR ${e.pr === null || e.pr === undefined ? '-' : `#${short(e.pr, 12)}`}  eligible ${e.eligible === true ? 'yes' : 'no'}  ${failed.length ? `failed: ${failed.join(', ')}` : 'failed: none'}  overseer ${ovOut}${extra}  ${state}${note}`));
   }
   if (disagreements) io.out(`${disagreements} disagreement(s)`);
   return EXIT.OK;
