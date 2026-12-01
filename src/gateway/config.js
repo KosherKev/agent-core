@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { join, resolve, isAbsolute, dirname, sep } from 'node:path';
 import { readFileSync } from 'node:fs';
+import { isFreeModelId } from '../grant/index.js';
 
 /** The only config version this code understands. Anything else is refused. */
 export const CONFIG_VERSION = 1;
@@ -30,7 +31,7 @@ export const LIMITS = Object.freeze({
 /** pushBranch settings: [default, min, max] for the bundle size cap. */
 export const PUSH_MAX_BYTES = [5 * 1024 * 1024, 1024, 64 * 1024 * 1024];
 export const DEFAULT_REMOTE_BASE = 'https://github.com/';
-const OVERSEER_KEYS = ['provider', 'model', 'runner_vendors', 'max_diff_bytes', 'monthly_cap_micro', 'review_ttl_seconds', 'timeout_ms'];
+const OVERSEER_KEYS = ['provider', 'model', 'runner_vendors', 'allow_free_model', 'max_diff_bytes', 'monthly_cap_micro', 'review_ttl_seconds', 'timeout_ms'];
 const OVERSEER_LIMITS = { max_diff_bytes: [200000, 1, 2_000_000], monthly_cap_micro: [5_000_000, 0, 1_000_000_000_000], review_ttl_seconds: [3600, 1, 86400], timeout_ms: [60000, 1000, 300000] };
 const GITHUB_KEYS = ['remote_base', 'push_max_bytes', 'merge_mode', 'api_base', 'required_checks', 'checks_app_id', 'live_repos', 'max_merges_per_day'];
 export const MAX_MERGES_PER_DAY = [3, 1, 20];
@@ -143,11 +144,13 @@ export function validateConfig(raw, home) {
       if ((ov.provider === undefined) !== (ov.model === undefined)) errors.push('overseer.provider and overseer.model must be given together (there are no defaults)');
       if (ov.provider !== undefined && !(typeof ov.provider === 'string' && PROVIDER_NAME.test(ov.provider) && raw.providers && typeof raw.providers === 'object' && raw.providers[ov.provider])) errors.push('overseer.provider must name a provider listed in providers');
       const rvErr = runnerVendorsProblem(ov.runner_vendors);
-      if (rvErr) errors.push(`config invalid: overseer.runner_vendors ${rvErr}`);
+      if (rvErr) errors.push(`overseer.runner_vendors ${rvErr}`);
       else if (ov.provider !== undefined && typeof ov.provider === 'string' && raw.providers?.[ov.provider] && typeof raw.providers[ov.provider] === 'object') {
         const v = raw.providers[ov.provider].vendor ?? ov.provider;
         if (typeof v === 'string' && ov.runner_vendors.includes(v)) errors.push(`overseer vendor "${v.slice(0, 64)}" is listed in overseer.runner_vendors; the overseer must be a different vendor from the runner`);
       }
+      if (ov.allow_free_model !== undefined && typeof ov.allow_free_model !== 'boolean') errors.push('overseer.allow_free_model must be true or false');
+      else if (typeof ov.model === 'string' && isFreeModelId(ov.model) && ov.allow_free_model !== true) errors.push('overseer.allow_free_model must be true to use a free model id (ending in ":free"): reviews of a free model count as zero cost against the monthly cap, so the cap cannot protect you');
       if (ov.model !== undefined && !(typeof ov.model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,120}$/.test(ov.model))) errors.push('overseer.model is not a valid model id');
       for (const [k, [, lo, hi]] of Object.entries(OVERSEER_LIMITS)) if (ov[k] !== undefined && !(Number.isSafeInteger(ov[k]) && ov[k] >= lo && ov[k] <= hi)) errors.push(`overseer.${k} must be an integer from ${lo} to ${hi}`);
     }
@@ -196,7 +199,7 @@ export function validateConfig(raw, home) {
     config_version: CONFIG_VERSION, home,
     socket_dir: socketDir, socket_path: socketPath, runner_group: raw.runner_group, ledger_dir: at(raw.ledger_dir), credentials_file: at(raw.credentials_file), runs_dir: at(raw.runs_dir), pid_file: at(raw.pid_file), grants_dir: grantsDir, inbox_dir: inboxDir,
     github: Object.freeze({ remote_base: normBase(raw.github?.remote_base ?? DEFAULT_REMOTE_BASE), push_max_bytes: raw.github?.push_max_bytes ?? PUSH_MAX_BYTES[0], merge_mode: raw.github?.merge_mode ?? 'off', api_base: new URL(raw.github?.api_base ?? DEFAULT_API_BASE).origin, live_repos: Object.freeze([...(raw.github?.live_repos ?? [])]), max_merges_per_day: raw.github?.max_merges_per_day ?? MAX_MERGES_PER_DAY[0], required_checks: Object.freeze([...(raw.github?.required_checks ?? DEFAULT_REQUIRED_CHECKS)]), checks_app_id: raw.github?.checks_app_id ?? DEFAULT_CHECKS_APP_ID }),
-    overseer: Object.freeze({ provider: raw.overseer?.provider ?? null, model: raw.overseer?.model ?? null, runner_vendors: Object.freeze([...(raw.overseer?.runner_vendors ?? [])]), vendor: raw.overseer?.provider ? (prov[raw.overseer.provider].vendor ?? raw.overseer.provider) : null, ...Object.fromEntries(Object.entries(OVERSEER_LIMITS).map(([k, [d]]) => [k, raw.overseer?.[k] ?? d])) }),
+    overseer: Object.freeze({ provider: raw.overseer?.provider ?? null, model: raw.overseer?.model ?? null, runner_vendors: Object.freeze([...(raw.overseer?.runner_vendors ?? [])]), allow_free_model: raw.overseer?.allow_free_model === true, vendor: raw.overseer?.provider ? (prov[raw.overseer.provider].vendor ?? raw.overseer.provider) : null, ...Object.fromEntries(Object.entries(OVERSEER_LIMITS).map(([k, [d]]) => [k, raw.overseer?.[k] ?? d])) }),
     identities: Object.freeze({ gateway_uid: ids.gateway_uid, runner_uid: ids.runner_uid }),
     allowed_peer_uids: Object.freeze([...(raw.allowed_peer_uids ?? [])]),
     ...Object.fromEntries(Object.entries(LIMITS).map(([k, [d]]) => [k, raw[k] ?? d])),

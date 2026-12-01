@@ -44,7 +44,7 @@ export const USAGE = `usage: agent <command>
   merge:report                   (gateway user only) every recorded merge decision, with the PR's later state from GitHub; marks disagreements; lists live merges, unknown outcomes and the hold state
   merge:hold [reason]            (gateway user only) stop all live merging now (creates merge.hold; live calls then behave as dry_run)
   merge:release [--force]        (gateway user only) remove merge.hold; refuses while a merge with an unknown outcome is unresolved
-  merge:resolve <run_id> --merged|--not-merged --note <text>   (gateway user only) record what happened to a merge whose outcome was unknown
+  merge:resolve <run_id> (--merged --sha <40 hex> | --not-merged) --note <text>   (gateway user only) record what happened to a merge whose outcome was unknown
   run, upgrade   not implemented in M1a (run is gated by doctor)`;
 
 /** True when `dir` does not exist or is not a directory (a symbolic link counts as not a directory). Other errors are not "missing". */
@@ -134,7 +134,7 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
         if (c.overseer.provider) {
           let spent = 'unknown (spend record not readable by this user)';
           try { spent = `$${microToUsd(createOverseerSpend(c.runs_dir).total())}`; } catch { /* shown as unknown */ }
-          io.out(`overseer: ${c.overseer.provider}/${c.overseer.model}\noverseer vendor: ${c.overseer.vendor}\noverseer runner_vendors: ${c.overseer.runner_vendors.join(', ')}\noverseer spend this month (UTC): ${spent} of $${microToUsd(c.overseer.monthly_cap_micro)} cap`);
+          io.out(`overseer: ${c.overseer.provider}/${c.overseer.model}\noverseer vendor: ${c.overseer.vendor}\noverseer runner_vendors: ${c.overseer.runner_vendors.join(', ')}\n${c.overseer.allow_free_model ? 'overseer allow_free_model: true (reviews of a free model count as zero cost)\n' : ''}overseer spend this month (UTC): ${spent} of $${microToUsd(c.overseer.monthly_cap_micro)} cap`);
         } else io.out('overseer: not configured (requestReview is refused)');
         if (grantsDirMissing(c.grants_dir, deps.lstat)) io.out(`grants:  the approved-grants directory is MISSING (${c.grants_dir}); every openRun is refused until it exists. Create it as the gateway user: install -d -m 0700 ${c.grants_dir}`);
         if (grantsDirMissing(c.inbox_dir, deps.lstat)) io.out(`inbox:   the pushBranch inbox directory is MISSING (${c.inbox_dir}); every pushBranch is refused until it exists. Create it as the gateway user: install -d -m 0700 ${c.inbox_dir}`);
@@ -300,7 +300,7 @@ export async function mergeReportCommand(args, { home, io, deps }) {
   let scan = null; try { scan = scanMerges(config.runs_dir); } catch { io.out('MERGE RECORDS UNREADABLE: unknown outcomes cannot be listed'); }
   if (scan) {
     for (const a of [...scan.pending.map((x) => ({ ...x, what: 'attempt with no result' })), ...scan.unconfirmed.map((x) => ({ ...x, what: 'merge_unconfirmed' }))]) io.out(`*** UNKNOWN MERGE OUTCOME: run ${String(a.run_id).replace(/[^A-Za-z0-9._:-]/g, '?').slice(0, 100)}  PR ${a.pr ?? '-'}  ${a.what}  since ${String(a.ts).slice(0, 30)}  resolve with agent merge:resolve`);
-    for (const m of scan.merged) io.out(`LIVE MERGE: run ${String(m.run_id).replace(/[^A-Za-z0-9._:-]/g, '?').slice(0, 100)}  ${String(m.repo ?? '-').replace(/[^A-Za-z0-9._/-]/g, '?').slice(0, 100)} PR ${m.pr ?? '-'}  merge_commit_sha ${m.merge_commit_sha ?? 'unknown (resolved by operator)'}  prev_main_sha ${m.prev_main_sha ?? 'unknown'}  ${String(m.ts).slice(0, 30)}`);
+    for (const m of scan.merged) io.out(`LIVE MERGE: run ${String(m.run_id).replace(/[^A-Za-z0-9._:-]/g, '?').slice(0, 100)}  ${String(m.repo ?? '-').replace(/[^A-Za-z0-9._/-]/g, '?').slice(0, 100)} PR ${m.pr ?? '-'}  merge_commit_sha ${m.merge_commit_sha ? `${m.merge_commit_sha}${m.resolved ? ' (operator-supplied)' : ''}` : 'unknown (resolved by operator)'}  prev_main_sha ${m.prev_main_sha ?? 'unknown'}  ${String(m.ts).slice(0, 30)}`);
   }
   const hold = readHold(config.home);
   if (hold || config.github.merge_mode === 'live') io.out(`merge hold: ${hold ? `ON (${hold.reason}${hold.ts ? `, since ${hold.ts}` : ''})` : 'none'}`);

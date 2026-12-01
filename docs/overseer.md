@@ -52,11 +52,13 @@ The call is reserved before it is made (worst case: every input byte as a token 
 ## Config (`config.json`, `config_version` stays 1)
 
 ```
-"overseer": { "provider": "<a key of providers>", "model": "<model id>", "runner_vendors": ["anthropic"],
+"overseer": { "provider": "<a key of providers>", "model": "<model id>", "runner_vendors": ["anthropic"], "allow_free_model": false,
               "max_diff_bytes": 200000, "monthly_cap_micro": 5000000, "review_ttl_seconds": 3600, "timeout_ms": 60000 }
 ```
 
 `provider` and `model` have no defaults and must be given together; without them `requestReview` is refused. The other four are optional (defaults shown).
+
+**`allow_free_model` (M1b-5, optional boolean, default false).** A model id ending in `:free` is priced at zero and needs no price entry, so the monthly cap arithmetic cannot see its spend. If `overseer.model` is such an id and `allow_free_model` is not `true`, the config is invalid and the gateway refuses to start (the message names the key and says reviews of a free model count as zero cost against the cap). With `true` the behaviour is as before; `agent status` then prints `overseer allow_free_model: true`.
 
 **`runner_vendors` is required whenever an `overseer` section exists** (a section without it is invalid config and the gateway refuses to start): a non-empty array of distinct lowercase strings matching `^[a-z0-9][a-z0-9._-]{0,63}$`, the vendors that write Kevin's code. The vendor of a provider is the optional `vendor` field of its `providers` entry (same pattern), otherwise its key. If the overseer provider's vendor is in `runner_vendors`, the gateway refuses to start (the error names the vendor) and `requestReview` refuses `same_vendor`. A home with no `overseer` section starts as before.
 
