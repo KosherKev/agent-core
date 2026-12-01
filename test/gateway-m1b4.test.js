@@ -215,7 +215,7 @@ test('live: 200 but the PR does not read as merged, or the merge commit\'s first
       const res = s.lines().find((l) => l.kind === 'merge_result'); assert.equal(res.merged, false); assert.equal(res.outcome, 'merge_unconfirmed');
       assert.equal(readHold(s.config.home)?.reason, 'merge_unconfirmed', name);
       // and the next call, on this run, is refused without any further PUT
-      const next = await mergeCall(s); assert.equal(next.ok, true); assert.equal(next.result.mode, 'dry_run'); assert.equal(next.result.hold, 'merge_unconfirmed');
+      const next = await mergeCall(s); assert.equal(next.ok, false); assert.equal(next.error.code, 'merge_hold');
       assert.equal(puts(s).length, 1);
     } finally { await s.close(); }
   }
@@ -340,7 +340,7 @@ test('crash safety: an unknown outcome resolved as merged counts as a merge (and
     const r = await mergeCall(s); assert.equal(r.error.code, 'merge_unconfirmed');
     assert.ok(readHold(s.config.home));
     assert.equal((await cli(s, ['merge:release'])).code, EXIT.FAILED, 'a merge_unconfirmed result is unresolved');
-    assert.equal((await cli(s, ['merge:resolve', 'r1', '--merged', '--note', 'merged by hand on GitHub'])).code, EXIT.OK);
+    assert.equal((await cli(s, ['merge:resolve', 'r1', '--merged', '--sha', MERGE_SHA, '--note', 'merged by hand on GitHub'])).code, EXIT.OK);
     assert.equal(countForDay(scanMerges(s.config.runs_dir), dayKey(Date.now())), 1);
     assert.equal((await cli(s, ['merge:release'])).code, EXIT.OK);
   } finally { await s.close(); }
@@ -349,8 +349,8 @@ test('crash safety: an unknown outcome resolved as merged counts as a merge (and
 test('merge:resolve: argument and state errors; gateway user only; nothing to resolve is refused', async () => {
   const s = await liveS();
   try {
-    for (const argv of [['merge:resolve'], ['merge:resolve', 'r1'], ['merge:resolve', 'r1', '--merged'], ['merge:resolve', 'r1', '--merged', '--not-merged', '--note', 'x'], ['merge:resolve', 'r1', '--merged', '--note', ''], ['merge:resolve', '../x', '--merged', '--note', 'x'], ['merge:resolve', 'r1', '--merged', '--note', 'x', '--extra']]) assert.equal((await cli(s, argv)).code, EXIT.USAGE, argv.join(' '));
-    const none = await cli(s, ['merge:resolve', 'r1', '--merged', '--note', 'x']); assert.equal(none.code, EXIT.FAILED); assert.match(none.err, /nothing to resolve/);
+    for (const argv of [['merge:resolve'], ['merge:resolve', 'r1'], ['merge:resolve', 'r1', '--merged'], ['merge:resolve', 'r1', '--merged', '--not-merged', '--note', 'x'], ['merge:resolve', 'r1', '--merged', '--sha', MERGE_SHA, '--note', ''], ['merge:resolve', '../x', '--merged', '--sha', MERGE_SHA, '--note', 'x'], ['merge:resolve', 'r1', '--merged', '--sha', MERGE_SHA, '--note', 'x', '--extra']]) assert.equal((await cli(s, argv)).code, EXIT.USAGE, argv.join(' '));
+    const none = await cli(s, ['merge:resolve', 'r1', '--merged', '--sha', MERGE_SHA, '--note', 'x']); assert.equal(none.code, EXIT.FAILED); assert.match(none.err, /nothing to resolve/);
     for (const c of ['merge:hold', 'merge:release', 'merge:report']) { const r = await cli(s, [c], { uid: s.config.identities.gateway_uid + 1 }); assert.equal(r.code, EXIT.FAILED, c); assert.match(r.err, /only the gateway user/); }
     assert.equal(readHold(s.config.home), null);
     assert.match(USAGE, /merge:hold/); assert.match(USAGE, /merge:release \[--force\]/); assert.match(USAGE, /merge:resolve <run_id>/);
@@ -414,18 +414,18 @@ test('global lock: a second live call while one is in flight is busy with no PUT
 });
 
 // ---------- hold file ----------
-test('hold file: present means live behaves as dry_run (decision returned, no PUT); merge:release removes it; merge:hold creates it 0600; garbage in the file still holds', async () => {
+test('hold file: present means live refuses merge_hold (decision line logged, no PUT); merge:release removes it; merge:hold creates it 0600; garbage in the file still holds', async () => {
   const s = await liveS();
   try {
     assert.equal((await cli(s, ['merge:hold', 'maintenance window'])).code, EXIT.OK);
     assert.equal(statSync(holdPath(s.config.home)).mode & 0o777, 0o600); assert.equal(readHold(s.config.home).reason, 'maintenance window');
-    const held = await mergeCall(s); assert.equal(held.ok, true); assert.equal(held.result.mode, 'dry_run'); assert.equal(held.result.eligible, true); assert.equal(held.result.would_merge, false); assert.equal(held.result.hold, 'maintenance window');
+    const held = await mergeCall(s); assert.equal(held.ok, false); assert.equal(held.error.code, 'merge_hold'); assert.equal(s.lines()[0].hold, 'maintenance window');
     assert.equal(puts(s).length, 0); assert.deepEqual(kinds(s), ['requestMerge']);
     assert.match((await cli(s, ['merge:hold', 'again'])).out, /already on hold/);
     const rel = await cli(s, ['merge:release']); assert.equal(rel.code, EXIT.OK); assert.equal(existsSync(holdPath(s.config.home)), false);
     assert.match((await cli(s, ['merge:release'])).out, /nothing to release/);
     writeFileSync(holdPath(s.config.home), 'garbage', { mode: 0o600 });
-    const g = await mergeCall(s); assert.equal(g.result.mode, 'dry_run'); assert.equal(puts(s).length, 0); removeHold(s.config.home);
+    const g = await mergeCall(s); assert.equal(g.error.code, 'merge_hold'); assert.equal(puts(s).length, 0); removeHold(s.config.home);
     const live = await mergeCall(s); assert.equal(live.ok, true); assert.equal(live.result.mode, 'live'); assert.equal(live.result.merge.merged, true); assert.equal(puts(s).length, 1);
   } finally { await s.close(); }
 });

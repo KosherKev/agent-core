@@ -303,7 +303,7 @@ test('config: overseer needs provider and model together, a listed provider, and
   assert.equal(validateConfig(base, home).config.overseer.provider, null);
   const RV = { runner_vendors: ['anthropic'] };
   const ok = v({ provider: 'mockprov', model: 'm', ...RV }); assert.equal(ok.valid, true, ok.errors?.join());
-  assert.deepEqual({ ...ok.config.overseer, runner_vendors: [...ok.config.overseer.runner_vendors] }, { provider: 'mockprov', model: 'm', runner_vendors: ['anthropic'], vendor: 'mockprov', max_diff_bytes: 200000, monthly_cap_micro: 5_000_000, review_ttl_seconds: 3600, timeout_ms: 60000 });
+  assert.deepEqual({ ...ok.config.overseer, runner_vendors: [...ok.config.overseer.runner_vendors] }, { provider: 'mockprov', model: 'm', runner_vendors: ['anthropic'], allow_free_model: false, vendor: 'mockprov', max_diff_bytes: 200000, monthly_cap_micro: 5_000_000, review_ttl_seconds: 3600, timeout_ms: 60000 });
   for (const bad of [{ provider: 'mockprov', ...RV }, { model: 'm', ...RV }, { provider: 'nope', model: 'm', ...RV }, { provider: 'mockprov', model: 'a b', ...RV }, { provider: 'mockprov', model: 'm', extra: 1, ...RV }, { provider: 'mockprov', model: 'm', monthly_cap_micro: -1, ...RV }, { provider: 'mockprov', model: 'm', review_ttl_seconds: 0, ...RV }, { provider: 'mockprov', model: 'm', timeout_ms: 5, ...RV }, 'x']) assert.equal(v(bad).valid, false, JSON.stringify(bad));
 });
 
@@ -579,16 +579,16 @@ test('overseerCheck: a review dated 1 s ahead is age 0 (ok), 10 s ahead is expir
   assert.deepEqual(at(-3_600_000), { ok: true, detail: 'approved' }); assert.deepEqual(at(-3_600_001), { ok: false, detail: 'expired' });
 });
 
-test('config: each runner_vendors mistake has its own message starting "config invalid: overseer.runner_vendors"; no value is echoed', () => {
+test('config: each runner_vendors mistake has its own message starting "overseer.runner_vendors"; no value is echoed', () => {
   const home = tempHome().home;
   const base = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'));
   const msg = (rv) => validateConfig({ ...base, overseer: { provider: 'mockprov', model: 'm', ...(rv === undefined ? {} : { runner_vendors: rv }) } }, home).errors.filter((e) => e.includes('runner_vendors'));
-  assert.deepEqual(msg(undefined), ['config invalid: overseer.runner_vendors is required']);
-  assert.deepEqual(msg('anthropic'), ['config invalid: overseer.runner_vendors must be an array']);
-  assert.deepEqual(msg([]), ['config invalid: overseer.runner_vendors must not be empty']);
-  assert.deepEqual(msg(['ok', 'Bad Value']), ['config invalid: overseer.runner_vendors entry 1 must match ^[a-z0-9][a-z0-9._-]{0,63}$']);
-  assert.deepEqual(msg([5]), ['config invalid: overseer.runner_vendors entry 0 must match ^[a-z0-9][a-z0-9._-]{0,63}$']);
-  assert.deepEqual(msg(['a', 'b', 'a']), ['config invalid: overseer.runner_vendors contains a duplicate entry']);
+  assert.deepEqual(msg(undefined), ['overseer.runner_vendors is required']);
+  assert.deepEqual(msg('anthropic'), ['overseer.runner_vendors must be an array']);
+  assert.deepEqual(msg([]), ['overseer.runner_vendors must not be empty']);
+  assert.deepEqual(msg(['ok', 'Bad Value']), ['overseer.runner_vendors entry 1 must match ^[a-z0-9][a-z0-9._-]{0,63}$']);
+  assert.deepEqual(msg([5]), ['overseer.runner_vendors entry 0 must match ^[a-z0-9][a-z0-9._-]{0,63}$']);
+  assert.deepEqual(msg(['a', 'b', 'a']), ['overseer.runner_vendors contains a duplicate entry']);
   const SECRET = 'sk-SECRET-pasted-by-mistake';
   for (const rv of [[SECRET], [SECRET, SECRET], SECRET, { k: SECRET }]) assert.ok(!JSON.stringify(validateConfig({ ...base, overseer: { provider: 'mockprov', model: 'm', runner_vendors: rv } }, home).errors).includes('SECRET'));
 });

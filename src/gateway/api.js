@@ -423,7 +423,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
           const repoOk = rec && r.grant.scope?.repos?.includes(rec.repo) && rec.branch === `task/${r.grant.task_id}`;
           const facts = evalMode === 'dry_run' && repoOk && !run0.grant_revoked && !run0.grant_expired ? await gatherFacts({ gh, rec }) : null;
           const ov = overseerCheck({ spec: readGrantSpec({ grantsDir: config.grants_dir, grant: r.grant, ...(specDeps ?? {}) }), rec: repoOk ? rec : null, reviews: readReviews(config.runs_dir, p.run_id), now: now(), ttlSeconds: config.overseer.review_ttl_seconds });
-          const d = evaluate({ mode: evalMode, run: run0, rec: repoOk ? rec : null, facts, cfg: config.github, riskTable: risk, grant: r.grant, overseer: ov });
+          const d = evaluate({ mode: evalMode, modeLabel: cfgMode, run: run0, rec: repoOk ? rec : null, facts, cfg: config.github, riskTable: risk, grant: r.grant, overseer: ov });
           return { rec, run0, repoOk, facts, d };
         };
         const first = await decide();
@@ -433,6 +433,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
           check_runs: d.log.check_runs, paths: d.log.paths, checks: d.checks, eligible: d.eligible, would_merge: d.would_merge };
         try { (mergeDeps.record ?? recordMerge)(config.runs_dir, p.run_id, entry); } catch { throw new RequestError('merge_log_failed', 'the decision could not be recorded; no decision is returned (fail closed)'); }
         const out = { eligible: d.eligible, would_merge: d.would_merge, mode, ...(hold ? { hold: hold.reason } : {}), checks: d.checks, pr: d.pr };
+        if (cfgMode === 'live' && hold) throw new RequestError('merge_hold', 'merging is on hold (merge.hold exists); refusing'); // the decision line above is already recorded
         if (mode !== 'live' || !d.eligible) return { result: out, run: r };
         const fail = (code, message) => new RequestError(code, message);
         const m = await liveMerge({ config, gh, runId: p.run_id, grant: r.grant, rec, first, decide, lock: liveLock, now, fail, hooks: mergeDeps.hooks ?? {}, ...(mergeDeps.record ? { record: mergeDeps.record } : {}),

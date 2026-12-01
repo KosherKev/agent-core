@@ -39,7 +39,7 @@ export async function mergeReleaseCommand(args, ctx) {
   const open = unresolvedOf(scan);
   if (open.length && !force) {
     io.err(`agent merge:release: refusing: ${open.length} merge(s) have an unknown outcome that nobody has resolved: ${open.map((a) => `${clean(a.run_id, 60)} (${a.what})`).join(', ')}`);
-    io.err('resolve each with: agent merge:resolve <run_id> --merged|--not-merged --note <text>   (or use --force to release anyway)');
+    io.err('resolve each with: agent merge:resolve <run_id> (--merged --sha <40 hex> | --not-merged) --note <text>   (or use --force to release anyway)');
     return EXIT.FAILED;
   }
   let removed; try { removed = removeHold(g.config.home); } catch { io.err('agent merge:release: could not remove the hold file'); return EXIT.FAILED; }
@@ -51,19 +51,23 @@ export async function mergeReleaseCommand(args, ctx) {
 export async function mergeResolveCommand(args, ctx) {
   const g = asGatewayUser('merge:resolve', ctx); if (!g.config) return g.code;
   const { io, deps } = ctx; const now = deps.now ?? Date.now;
-  const usage = () => { io.err('usage: agent merge:resolve <run_id> --merged|--not-merged --note <text>'); return EXIT.USAGE; };
+  const usage = () => { io.err('usage: agent merge:resolve <run_id> (--merged --sha <40 hex> | --not-merged) --note <text>'); return EXIT.USAGE; };
   const runId = args[0];
   if (typeof runId !== 'string' || !RUN_ID.test(runId)) return usage();
   const merged = args.includes('--merged'); const notMerged = args.includes('--not-merged');
   if (merged === notMerged) return usage();
+  const si = args.indexOf('--sha');
+  const sha = si >= 0 ? args[si + 1] : undefined;
+  if (merged && !(typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha))) { io.err('agent merge:resolve: --merged needs --sha <the 40 lowercase hex characters of the merge commit>'); return usage(); }
+  if (notMerged && si >= 0) { io.err('agent merge:resolve: --sha is only for --merged'); return usage(); }
   const ni = args.indexOf('--note');
   const note = ni >= 0 ? clean(args[ni + 1] ?? '', 500).trim() : '';
   if (!note) return usage();
-  const known = new Set(['--merged', '--not-merged', '--note', args[ni + 1]]);
+  const known = new Set(['--merged', '--not-merged', '--note', args[ni + 1], ...(merged ? ['--sha', sha] : [])]);
   if (args.slice(1).some((a) => !known.has(a))) return usage();
   let scan; try { scan = scanMerges(g.config.runs_dir); } catch { io.err('agent merge:resolve: the merge records cannot be read; refusing'); return EXIT.FAILED; }
   if (!unresolvedOf(scan).some((a) => a.run_id === runId)) { io.err(`agent merge:resolve: nothing to resolve for run ${clean(runId, 100)} (no unresolved merge attempt or merge_unconfirmed result)`); return EXIT.FAILED; }
-  try { recordMerge(g.config.runs_dir, runId, { kind: 'merge_resolution', run_id: runId, merged, note, ts: new Date(now()).toISOString() }); } catch { io.err('agent merge:resolve: could not record the resolution'); return EXIT.FAILED; }
+  try { recordMerge(g.config.runs_dir, runId, { kind: 'merge_resolution', run_id: runId, merged, ...(merged ? { merge_commit_sha: sha } : {}), resolved_by: 'operator', note, ts: new Date(now()).toISOString() }); } catch { io.err('agent merge:resolve: could not record the resolution'); return EXIT.FAILED; }
   io.out(`resolved ${clean(runId, 100)}: ${merged ? 'merged' : 'not merged'}`);
   return EXIT.OK;
 }

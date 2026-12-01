@@ -110,7 +110,7 @@ function comparePaths(compare) {
  * evaluate({ mode, run, rec, facts, cfg, riskTable, grant }) -> { eligible, would_merge, mode, checks, pr, log }
  * run: { open, grant_revoked?, grant_expired, budget_ok }. cfg: { required_checks, checks_app_id }. Pure: no I/O.
  */
-export function evaluate({ mode, run, rec, facts, cfg, riskTable, grant, overseer = { ok: false, detail: 'not_reviewed' } }) {
+export function evaluate({ mode, modeLabel = mode, run, rec, facts, cfg, riskTable, grant, overseer = { ok: false, detail: 'not_reviewed' } }) {
   const checks = [];
   const off = mode !== 'dry_run';
   const why = [];
@@ -119,7 +119,7 @@ export function evaluate({ mode, run, rec, facts, cfg, riskTable, grant, oversee
   if (run.grant_expired) why.push('grant_expired');
   if (!run.budget_ok) why.push('budget_exceeded');
   if (off) why.push(mode === 'off' ? 'merge_mode_off' : 'merge_mode_unknown');
-  checks.push(res('run', why.length === 0, why.length ? why.join(', ') : 'open, grant valid, within budget, dry_run'));
+  checks.push(res('run', why.length === 0, why.length ? why.join(', ') : `open, grant valid, within budget, ${modeLabel}`));
   if (run.grant_revoked || run.grant_expired) {
     // the real reason is on the `run` check; every other check says it was skipped for that reason, not "no usable push record"
     const skip = `skipped: ${run.grant_revoked ? 'grant_revoked' : 'grant_expired'}`;

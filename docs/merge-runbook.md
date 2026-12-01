@@ -3,7 +3,7 @@
 For Kevin. Everything here is a hand step on the gateway machine, as the gateway user. The gateway merges nothing unless `github.merge_mode` is `live` and the repo is in `github.live_repos`. Design and record formats: docs/gateway.md "Live merge".
 
 ## Stop merging immediately
-- `agent merge:hold "why"`: creates `<AGENT_HOME>/merge.hold`. The next `requestMerge` returns a dry-run decision and merges nothing; no restart needed. An in-flight call that has already sent its PUT cannot be recalled.
+- `agent merge:hold "why"`: creates `<AGENT_HOME>/merge.hold`. In live mode the next `requestMerge` is refused `merge_hold` (its decision line is still logged) and merges nothing; no restart needed. In `dry_run` and `off` the file is ignored. An in-flight call that has already sent its PUT cannot be recalled.
 - Slower and bigger: set `github.merge_mode` to `dry_run` or `off` in `config.json` and restart the gateway; or remove the repo from `github.live_repos`.
 - Last resort: stop the gateway process.
 
@@ -18,12 +18,19 @@ For Kevin. Everything here is a hand step on the gateway machine, as the gateway
 Signs: `agent merge:report` prints `*** UNKNOWN MERGE OUTCOME: run <id> ...`; `requestMerge` answers `merge_outcome_unknown` or `merge_unconfirmed`; a `merge.hold` file exists with reason `merge_unconfirmed`. It means a merge call was sent (or may have been) and the gateway could not record or confirm the result. All merging is blocked until you resolve it.
 1. Do not retry and do not delete files.
 2. Look at the PR on GitHub (the report line names the run, repo and PR). Is it merged? If merged, note the merge commit sha, and check its first parent is the default branch tip from before (the `prev_main_sha` in the `merge_attempt` line).
-3. Record the fact: `agent merge:resolve <run_id> --merged --note "<what you saw>"` or `--not-merged --note "<what you saw>"`. A `--merged` resolution counts against the daily cap.
+3. Record the fact: `agent merge:resolve <run_id> --merged --sha <40 lowercase hex of the merge commit> --note "<what you saw>"` or `agent merge:resolve <run_id> --not-merged --note "<what you saw>"`. `--merged` without a valid sha, or `--not-merged` with one, is a usage error and writes nothing. The resolution line carries `merge_commit_sha` and `resolved_by: "operator"`, and `merge:report` shows the sha with `(operator-supplied)`. A `--merged` resolution counts against the daily cap; a `--not-merged` one does not.
 4. If the result is wrong or you do not want the change, revert by hand (below).
 5. `agent merge:release` removes the hold file (it refuses while anything is still unresolved; `--force` removes the hold but unresolved outcomes keep blocking merges until resolved).
 
-## Revert by hand
-The gateway has no revert method. On GitHub open the merged PR and press Revert; it opens a new PR that undoes the merge commit. Find the merge commit in `agent merge:report` (`merge_commit_sha`, with `prev_main_sha` before it). Review and merge the revert PR yourself.
+## Reverting a merge by hand
+The gateway cannot revert. It has no revert method, no new git write path and no branch deletion, and a revert of a change to locked paths needs the operator. Do it yourself:
+1. Find the merge commit: `agent merge:report` prints `merge_commit_sha` (and `prev_main_sha`, the tip before it) for each live merge; an operator-resolved merge shows the sha you supplied with `(operator-supplied)`.
+2. On a fresh branch from the current main: `git fetch origin && git switch -c revert-<short-sha> origin/main && git revert -m 1 <merge_commit_sha>`. (`-m 1` keeps the first parent, the main line, which the gateway verified.)
+3. Push the branch and open a pull request. Let the required checks run (`tests`, `protect-locked-paths`).
+4. Merge it as an operator: when the revert touches locked paths the guard fails and an operator with bypass merges it. Never through the gateway.
+
+## The daily cap
+`github.max_merges_per_day` (default 3) is counted per UTC day across all run logs. It counts confirmed merges, every `merge_attempt` that has no result yet (an unresolved attempt counts, conservatively), and `--merged` resolutions. A `--not-merged` resolution stops an attempt counting. The day rolls over at 00:00 UTC.
 
 ## The GitHub asynchronous merge API
 GitHub's changelog (30 Sep / 1 Oct 2026) says an asynchronous merge API is generally available and the recommended path for programmatic merges (it also supports stacked PRs and the merge queue). This gateway uses the synchronous `PUT .../pulls/{n}/merge` endpoint, which does not support merge queues. Moving to the async API is out of scope for M1b-4.

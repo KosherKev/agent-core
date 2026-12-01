@@ -1,5 +1,21 @@
 # LOG
 
+## M1b-5
+- What changed:
+  1. `requestMerge` in live mode with a hold file refuses `merge_hold` ("merging is on hold (merge.hold exists); refusing") after appending its decision line (with the hold reason); `dry_run` and `off` ignore the file; the late-hold check in `liveMerge` stays. Docs reworded (no "behaves as dry_run" for the hold).
+  2. The `run` check detail names the configured mode (`... within budget, live` / `dry_run`; off is unchanged, `merge_mode_off`). `evaluate` takes an optional `modeLabel`.
+  3. `merge:resolve --merged` requires `--sha <40 lowercase hex>`; `--not-merged` refuses `--sha`; usage errors write nothing. The `merge_resolution` line carries `merge_commit_sha` and `resolved_by:"operator"`; `scanMerges` passes the sha on and `merge:report` prints it with `(operator-supplied)`. Cap counting unchanged.
+  4. New optional `overseer.allow_free_model` (default false). A `:free` model (per `isFreeModelId`) without `true` is invalid config; the key is in the key list, in `agent status` (only when true) and in docs/overseer.md.
+  5. Doubled prefix: `config.js` added `config invalid:` to the `overseer.runner_vendors` messages and `cli.js` (the single place that prefixes at startup) added it again. The loader now returns unprefixed messages; no other path had the defect.
+  6. `.gitignore`: `node_modules/` became `node_modules`.
+  7. docs/merge-runbook.md: "Reverting a merge by hand", "The daily cap" (an unresolved attempt counts; per UTC day), resolve and hold wording.
+- Tests added: `test/gateway-m1b5.test.js` (11 tests, not locked).
+- Locked test edits: `test/gateway-m1b4.test.js` (the hold tests now expect `merge_hold`; the resolve calls pass `--sha`); `test/gateway-overseer.test.js` (the runner_vendors messages are unprefixed in the loader; the defaults assertion has `allow_free_model:false`).
+- Node versions run: 22.23.5: 1014 of 1014; 24.22.3: 1014 of 1014; gateway-m1b5 repeated 50 times on each, 0 failures
+- Mutation checks (each turned a test red in gateway-m1b5): live-hold refusal removed (hold test); run detail reverted (run detail live); sha requirement dropped (resolve sha test); free-id rule dropped (free model config test); double prefix back (prefix test); `.gitignore` back (gitignore test).
+- Decisions taken where the spec was silent: the hold refusal applies to every repo when the config mode is live (not only listed repos); with a hold the decision is still evaluated and logged before the refusal; the sha is written on the `merge_resolution` line (the spec calls it the "merge_result resolution line"); the run detail uses the configured mode even for an unlisted repo in live mode; the prefix fix removes the prefix from the loader message rather than from `cli.js`, since `cli.js` is the one place every startup message goes through.
+- Not done / surprises: Node 20 not run (not installed). An old operator resolution without a sha still reports "unknown (resolved by operator)".
+
 ## M1b-4
 - What changed:
   1. Config: `github.merge_mode` accepts `live`, only with a non-empty `github.live_repos` and a complete overseer section (config) and, at startup, a GitHub token, a risk table and a price entry for the overseer model; each missing piece has its own message. New `github.live_repos` (default `[]`, `owner/repo`, entries named by index in errors) and `github.max_merges_per_day` (1..20, default 3). `off` and `dry_run` unchanged.
