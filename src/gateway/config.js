@@ -32,11 +32,13 @@ export const PUSH_MAX_BYTES = [5 * 1024 * 1024, 1024, 64 * 1024 * 1024];
 export const DEFAULT_REMOTE_BASE = 'https://github.com/';
 const OVERSEER_KEYS = ['provider', 'model', 'runner_vendors', 'max_diff_bytes', 'monthly_cap_micro', 'review_ttl_seconds', 'timeout_ms'];
 const OVERSEER_LIMITS = { max_diff_bytes: [200000, 1, 2_000_000], monthly_cap_micro: [5_000_000, 0, 1_000_000_000_000], review_ttl_seconds: [3600, 1, 86400], timeout_ms: [60000, 1000, 300000] };
-const GITHUB_KEYS = ['remote_base', 'push_max_bytes', 'merge_mode', 'api_base', 'required_checks', 'checks_app_id'];
+const GITHUB_KEYS = ['remote_base', 'push_max_bytes', 'merge_mode', 'api_base', 'required_checks', 'checks_app_id', 'live_repos', 'max_merges_per_day'];
+export const MAX_MERGES_PER_DAY = [3, 1, 20];
+const LIVE_REPO = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 export const DEFAULT_API_BASE = 'https://api.github.com';
 export const DEFAULT_REQUIRED_CHECKS = Object.freeze(['protect-locked-paths', 'tests']);
 export const DEFAULT_CHECKS_APP_ID = 15368;
-export const MERGE_MODES = Object.freeze(['off', 'dry_run']);
+export const MERGE_MODES = Object.freeze(['off', 'dry_run', 'live']);
 const CHECK_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._:\/()@+-]{0,99}$/;
 /** https, or http only for 127.0.0.1 / localhost with a port (tests); origin only. */
 export function checkApiBase(b) {
@@ -108,8 +110,24 @@ export function validateConfig(raw, home) {
       if (gh.remote_base !== undefined) { const why = checkRemoteBase(gh.remote_base); if (why) errors.push(`github.remote_base: ${why}`); }
       const [, lo, hi] = PUSH_MAX_BYTES;
       if (gh.merge_mode !== undefined) {
-        if (gh.merge_mode === 'live') errors.push('github.merge_mode "live" is not available until M1b-4; use "off" or "dry_run"');
-        else if (!MERGE_MODES.includes(gh.merge_mode)) errors.push('github.merge_mode must be "off" or "dry_run"');
+        if (!MERGE_MODES.includes(gh.merge_mode)) errors.push('github.merge_mode must be "off", "dry_run" or "live"');
+      }
+      // live_repos and the daily cap are checked in every mode; "live" additionally needs the pieces below. No value is echoed (an entry is only named by its index).
+      if (gh.live_repos !== undefined) {
+        if (!Array.isArray(gh.live_repos)) errors.push('github.live_repos must be an array of owner/repo strings');
+        else {
+          const badRepo = gh.live_repos.findIndex((x) => typeof x !== 'string' || !LIVE_REPO.test(x));
+          if (gh.live_repos.length > 50) errors.push('github.live_repos must have at most 50 entries');
+          else if (badRepo !== -1) errors.push(`github.live_repos entry ${badRepo} must be owner/repo (letters, digits, . _ -)`);
+          else if (new Set(gh.live_repos).size !== gh.live_repos.length) errors.push('github.live_repos contains a duplicate entry');
+        }
+      }
+      if (gh.max_merges_per_day !== undefined && !(Number.isSafeInteger(gh.max_merges_per_day) && gh.max_merges_per_day >= MAX_MERGES_PER_DAY[1] && gh.max_merges_per_day <= MAX_MERGES_PER_DAY[2])) errors.push(`github.max_merges_per_day must be an integer from ${MAX_MERGES_PER_DAY[1]} to ${MAX_MERGES_PER_DAY[2]}`);
+      if (gh.merge_mode === 'live') {
+        if (gh.live_repos === undefined || (Array.isArray(gh.live_repos) && gh.live_repos.length === 0)) errors.push('github.merge_mode "live" requires github.live_repos (a non-empty list of owner/repo)');
+        const o = raw.overseer;
+        const overseerOk = o && typeof o === 'object' && !Array.isArray(o) && typeof o.provider === 'string' && typeof o.model === 'string' && runnerVendorsProblem(o.runner_vendors) === null && raw.providers && typeof raw.providers === 'object' && raw.providers[o.provider];
+        if (!overseerOk) errors.push('github.merge_mode "live" requires a valid overseer section (provider, model and runner_vendors)');
       }
       if (gh.api_base !== undefined) { const why = checkApiBase(gh.api_base); if (why) errors.push(`github.api_base: ${why}`); }
       if (gh.required_checks !== undefined && !(Array.isArray(gh.required_checks) && gh.required_checks.length >= 1 && gh.required_checks.length <= 20 && gh.required_checks.every((n) => typeof n === 'string' && CHECK_NAME.test(n)) && new Set(gh.required_checks).size === gh.required_checks.length)) errors.push('github.required_checks must be 1 to 20 distinct check names');
@@ -177,7 +195,7 @@ export function validateConfig(raw, home) {
   const config = Object.freeze({
     config_version: CONFIG_VERSION, home,
     socket_dir: socketDir, socket_path: socketPath, runner_group: raw.runner_group, ledger_dir: at(raw.ledger_dir), credentials_file: at(raw.credentials_file), runs_dir: at(raw.runs_dir), pid_file: at(raw.pid_file), grants_dir: grantsDir, inbox_dir: inboxDir,
-    github: Object.freeze({ remote_base: normBase(raw.github?.remote_base ?? DEFAULT_REMOTE_BASE), push_max_bytes: raw.github?.push_max_bytes ?? PUSH_MAX_BYTES[0], merge_mode: raw.github?.merge_mode ?? 'off', api_base: new URL(raw.github?.api_base ?? DEFAULT_API_BASE).origin, required_checks: Object.freeze([...(raw.github?.required_checks ?? DEFAULT_REQUIRED_CHECKS)]), checks_app_id: raw.github?.checks_app_id ?? DEFAULT_CHECKS_APP_ID }),
+    github: Object.freeze({ remote_base: normBase(raw.github?.remote_base ?? DEFAULT_REMOTE_BASE), push_max_bytes: raw.github?.push_max_bytes ?? PUSH_MAX_BYTES[0], merge_mode: raw.github?.merge_mode ?? 'off', api_base: new URL(raw.github?.api_base ?? DEFAULT_API_BASE).origin, live_repos: Object.freeze([...(raw.github?.live_repos ?? [])]), max_merges_per_day: raw.github?.max_merges_per_day ?? MAX_MERGES_PER_DAY[0], required_checks: Object.freeze([...(raw.github?.required_checks ?? DEFAULT_REQUIRED_CHECKS)]), checks_app_id: raw.github?.checks_app_id ?? DEFAULT_CHECKS_APP_ID }),
     overseer: Object.freeze({ provider: raw.overseer?.provider ?? null, model: raw.overseer?.model ?? null, runner_vendors: Object.freeze([...(raw.overseer?.runner_vendors ?? [])]), vendor: raw.overseer?.provider ? (prov[raw.overseer.provider].vendor ?? raw.overseer.provider) : null, ...Object.fromEntries(Object.entries(OVERSEER_LIMITS).map(([k, [d]]) => [k, raw.overseer?.[k] ?? d])) }),
     identities: Object.freeze({ gateway_uid: ids.gateway_uid, runner_uid: ids.runner_uid }),
     allowed_peer_uids: Object.freeze([...(raw.allowed_peer_uids ?? [])]),

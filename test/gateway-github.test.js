@@ -24,21 +24,22 @@ test('the client sends the fixed headers and the token only as a Bearer header',
   } finally { await f.close(); }
 });
 
-test('the allowlist: exactly seven reads and one write; merge, PATCH, PUT, DELETE and every other path are unreachable', async () => {
-  assert.equal(ALLOWED.length, 8); assert.equal(ALLOWED.filter(([m]) => m === 'POST').length, 1);
+test('the allowlist: exactly seven reads, one POST (open a PR) and one PUT (merge a PR); PATCH, DELETE and every other path are unreachable', async () => {
+  assert.equal(ALLOWED.length, 9); assert.equal(ALLOWED.filter(([m]) => m === 'POST').length, 1); assert.equal(ALLOWED.filter(([m]) => m === 'PUT').length, 1); assert.equal(ALLOWED.filter(([m]) => m === 'GET').length, 7);
   const sha = 'a'.repeat(40);
-  const ok = [['GET', '/repos/o/r'], ['GET', '/repos/o/r/branches/main'], ['GET', '/repos/o/r/pulls?state=open&head=o%3Atask%2Ft1&per_page=100'], ['GET', '/repos/o/r/pulls/7'], ['GET', `/repos/o/r/commits/${sha}/check-runs?per_page=100`], ['GET', `/repos/o/r/compare/${sha}...${sha}`], ['GET', `/repos/o/r/contents/.github/locked-paths.txt?ref=${sha}`], ['POST', '/repos/o/r/pulls']];
+  const ok = [['GET', '/repos/o/r'], ['GET', '/repos/o/r/branches/main'], ['GET', '/repos/o/r/pulls?state=open&head=o%3Atask%2Ft1&per_page=100'], ['GET', '/repos/o/r/pulls/7'], ['GET', `/repos/o/r/commits/${sha}/check-runs?per_page=100`], ['GET', `/repos/o/r/compare/${sha}...${sha}`], ['GET', `/repos/o/r/contents/.github/locked-paths.txt?ref=${sha}`], ['POST', '/repos/o/r/pulls'], ['PUT', '/repos/o/r/pulls/7/merge']];
   for (const [m, p] of ok) assert.equal(endpointAllowed(m, p), true, `${m} ${p}`);
-  const bad = [['PUT', '/repos/o/r/pulls/7/merge'], ['POST', '/repos/o/r/pulls/7/merge'], ['GET', '/repos/o/r/pulls/7/merge'], ['PATCH', '/repos/o/r/pulls/7'], ['DELETE', '/repos/o/r/git/refs/heads/main'], ['DELETE', '/repos/o/r'], ['PATCH', '/repos/o/r'], ['POST', '/repos/o/r/pulls/7'], ['POST', '/repos/o/r/issues'], ['POST', '/repos/o/r/pulls/7/comments'], ['GET', '/user'], ['GET', '/repos/o/r/contents/src/x.js?ref=' + sha], ['GET', '/repos/o/r/git/refs'], ['POST', '/repos/o/r/merges'], ['PUT', '/repos/o/r/pulls'], ['GET', '/repos/o/r/pulls/7/../8'], ['GET', '/repos/o/r/pulls/7?x=1'], ['GET', 'https://evil.example/repos/o/r']];
+  const bad = [['PUT', '/repos/o/r/pulls/7/merge/'], ['PUT', '/repos/o/r/pulls/x/merge'], ['PUT', '/repos/o/r/pulls/7/merge?x=1'], ['PUT', '/repos/o/r/pulls/7'], ['PUT', '/repos/o/r/pulls/7/update-branch'], ['PUT', '/repos/o/r/pulls/1234567890/merge'], ['DELETE', '/repos/o/r/pulls/7/merge'], ['PATCH', '/repos/o/r/pulls/7/merge'], ['POST', '/repos/o/r/pulls/7/merge'], ['GET', '/repos/o/r/pulls/7/merge'], ['PATCH', '/repos/o/r/pulls/7'], ['DELETE', '/repos/o/r/git/refs/heads/main'], ['DELETE', '/repos/o/r'], ['PATCH', '/repos/o/r'], ['POST', '/repos/o/r/pulls/7'], ['POST', '/repos/o/r/issues'], ['POST', '/repos/o/r/pulls/7/comments'], ['GET', '/user'], ['GET', '/repos/o/r/contents/src/x.js?ref=' + sha], ['GET', '/repos/o/r/git/refs'], ['POST', '/repos/o/r/merges'], ['PUT', '/repos/o/r/pulls'], ['GET', '/repos/o/r/pulls/7/../8'], ['GET', '/repos/o/r/pulls/7?x=1'], ['GET', 'https://evil.example/repos/o/r']];
   for (const [m, p] of bad) assert.equal(endpointAllowed(m, p), false, `${m} ${p}`);
-  // the client object has no merge, patch or delete method
+  // the client object has no patch, delete, revert or branch-deletion method; the one merge method is mergePull
   const c = createGithubClient({ config: cfgFor('http://127.0.0.1:9'), credentials: creds() });
-  assert.deepEqual(Object.keys(c).sort(), ['compare', 'createPull', 'getBranchTip', 'getCheckRuns', 'getLockedPathsFile', 'getPull', 'getRepo', 'listOpenPulls'].sort());
+  assert.deepEqual(Object.keys(c).sort(), ['compare', 'createPull', 'getBranchTip', 'getCheckRuns', 'getLockedPathsFile', 'getPull', 'getRepo', 'listOpenPulls', 'mergePull'].sort());
   assert.ok(Object.isFrozen(c));
   // no module-level export or code path can send anything else
   const src = readFileSync(new URL('../src/gateway/github.js', import.meta.url), 'utf8');
-  assert.deepEqual([...new Set([...src.matchAll(/request\('([A-Z]+)'/g)].map((m) => m[1]))].sort(), ['GET', 'POST']);
-  assert.ok(!/['"`](PUT|PATCH|DELETE)['"`]/.test(src) && !/\/merge/.test(src.replace(/\/\*[\s\S]*?\*\//g, '')));
+  assert.deepEqual([...new Set([...src.matchAll(/request\('([A-Z]+)'/g)].map((m) => m[1]))].sort(), ['GET', 'POST', 'PUT']);
+  assert.ok(!/['"`](PATCH|DELETE)['"`]/.test(src));
+  assert.deepEqual([...src.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/\/merge/g)].length, 2, 'the merge path appears exactly in the allowlist and in mergePull');
 });
 
 test('arguments are validated before any request: a bad repo, sha, branch or number never reaches the wire', async () => {

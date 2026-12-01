@@ -11,7 +11,8 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createPusher, PushError } from './push.js';
 import { createGithubClient } from './github.js';
-import { gatherFacts, evaluate, latestPush, recordMerge, buildPrBody, prTitle } from './merge.js';
+import { gatherFacts, evaluate, latestPush, recordMerge, buildPrBody, prTitle, liveMerge } from './merge.js';
+import { readHold } from './mergelog.js';
 import { loadRiskTable } from './risk.js';
 import { buildMessages, parseVerdict, diffText, runnerProviders, recordReview, readReviews, overseerCheck, readGrantSpec, createOverseerSpend, worstCase, sha256, MAX_TOKENS } from './overseer.js';
 
@@ -35,7 +36,7 @@ function pick(o, keys) { const out = {}; for (const k of keys) if (o && o[k] !==
  * `transport` is the injectable provider HTTP function (tests only; the default is the real client inside proxy.js).
  * handle(request) -> response; it never throws. Every response (ok or error) for a known run carries `budget`.
  */
-export function createGatewayApi({ config, store, runs, credentials, priceTable, now = Date.now, transport, log = () => {}, makeSink, access = 'kernel-permissions', layoutInfo = () => ({}), approvals, pusher, github, riskTable, specDeps, instanceId = randomBytes(16).toString('hex'), requestCacheMax = config.request_cache_max ?? 1024 }) {
+export function createGatewayApi({ config, store, runs, credentials, priceTable, now = Date.now, transport, log = () => {}, makeSink, access = 'kernel-permissions', layoutInfo = () => ({}), approvals, pusher, github, riskTable, specDeps, mono = () => process.hrtime.bigint(), mergeDeps = {}, instanceId = randomBytes(16).toString('hex'), requestCacheMax = config.request_cache_max ?? 1024 }) {
   const redact = makeRedactor(credentials.secrets());
   const git = pusher ?? createPusher({ config, credentials, redact, log, now });
   const gh = github ?? createGithubClient({ config, credentials });
@@ -51,6 +52,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
   };
   const overseerSpend = createOverseerSpend(config.runs_dir, { now, lock: (fn) => store.lock('overseer-spend', fn) });
   const startedAt = now();
+  const liveLock = { held: false }; // one live merge at a time in this gateway process
 
   const run = (id) => {
     if (typeof id !== 'string' || !RUN_ID.test(id)) throw bad('run_id is missing or malformed');
@@ -73,8 +75,14 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
     } catch { return false; }
   };
   const revoked = () => new RequestError('grant_revoked', 'the grant for this run is no longer approved; refusing');
-  /** `run()` plus the revocation check: the entry point of every runner-facing method on an open run (not ping, openRun or endRun). */
-  const liveRun = (id) => { const r = run(id); if (!grantStillApproved(r)) throw revoked(); return r; };
+  /**
+   * The monotonic deadline fixed at openRun (hrtime at open plus the time then left on the grant). A wall-clock step cannot move it: a step back cannot extend a run
+   * past its grant, a step forward ends it sooner (fail closed). Checked in addition to the wall-clock expiry tests, never instead of them.
+   */
+  const monoExpired = (r) => !(typeof r.deadline_mono === 'bigint' && mono() < r.deadline_mono);
+  const expiredErr = () => new RequestError('grant_expired', 'the grant for this run has expired; refusing');
+  /** `run()` plus the revocation and monotonic-deadline checks: the entry point of every runner-facing method on an open run (not ping, openRun or endRun). */
+  const liveRun = (id) => { const r = run(id); if (!grantStillApproved(r)) throw revoked(); if (monoExpired(r)) throw expiredErr(); return r; };
   const budgetOf = (r) => {
     const s = r.meter.snapshot();
     let remaining = s.remaining_micro;
@@ -150,7 +158,8 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       let model;
       if (p.provider !== undefined || p.model !== undefined) model = keyFor(p.provider, p.model);
       const meter = createMeter(p.grant, { now, priceTable, model, ledger: store.meterLedger(), runId: p.run_id, ...(makeSink ? { sink: makeSink(p.run_id) } : {}) });
-      const r = { meter, reservations: new Map(), inflight: 0, grant: structuredClone(p.grant), pushing: false, merging: false, reviewing: false };
+      const left = Math.max(0, Date.parse(p.grant.expires_at) - now());
+      const r = { meter, reservations: new Map(), inflight: 0, grant: structuredClone(p.grant), pushing: false, merging: false, reviewing: false, merged: null, deadline_mono: mono() + BigInt(Number.isFinite(left) ? left : 0) * 1_000_000n };
       open.set(p.run_id, r);
       try { await runs.start(p.run_id, { provider: p.provider, model: p.model }); } catch (e) { open.delete(p.run_id); try { meter.end('failed'); } catch { /* conservative: reservations stay counted */ } throw e instanceof DurabilityError ? new RequestError('request_start_not_durable', 'the run record could not be made durable on disk; the run was not opened (fail closed); use a new run_id to try again') : e; }
       return { result: { run_id: p.run_id }, run: r };
@@ -288,7 +297,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       const r = liveRun(p.run_id);
       if (r.pushing) throw new RequestError('busy', 'a push is in progress on this run; refusing');
       if (config.github.merge_mode === 'off') throw new RequestError('merge_off', 'pull requests and merges are switched off on this gateway (github.merge_mode is off); refusing');
-      if (Date.parse(r.grant.expires_at) <= now()) throw new RequestError('grant_expired', 'the grant for this run has expired; refusing');
+      if (Date.parse(r.grant.expires_at) <= now()) throw expiredErr();
       const rec = latestPush(config.runs_dir, p.run_id);
       if (!rec) throw new RequestError('no_push', 'no usable push record exists for this run; push a branch first');
       if (!r.grant.scope?.repos?.includes(rec.repo) || rec.branch !== `task/${r.grant.task_id}`) throw new RequestError('push_not_allowed', 'the recorded push does not match the grant of this run; refusing');
@@ -317,6 +326,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
     async requestReview(p) {
       // The gateway, not the runner, calls the overseer. The runner gets back only the verdict and its reasons; the diff, prompt and raw reply are never stored or returned.
       const r = liveRun(p.run_id);
+      if (Date.parse(r.grant.expires_at) <= now()) throw expiredErr();
       const ov = config.overseer;
       if (!ov?.provider || !ov?.model) throw new RequestError('overseer_not_configured', 'the overseer is not configured on this gateway (overseer.provider and overseer.model); refusing');
       if (r.pushing) throw new RequestError('busy', 'a push is in progress on this run; refusing');
@@ -391,25 +401,44 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       } finally { r.merging = false; r.reviewing = false; r.inflight -= 1; }
     },
     async requestMerge(p) {
-      // A DECISION only: this gateway never calls a merge endpoint. Every fact is read from GitHub by the gateway; nothing comes from the caller but the run id.
+      // Every fact is read from GitHub by the gateway; nothing comes from the caller but the run id. In dry_run (and off) this is a DECISION only and nothing is merged.
+      // In live mode, for a repo in github.live_repos, an eligible decision is followed by liveMerge (merge.js): the one path that can call the merge endpoint.
       const r = run(p.run_id);
       const approved = grantStillApproved(r); // a revoked grant is a failed `run` check in a logged decision, not a throw
       if (r.merging) throw new RequestError('busy', 'a pull request or merge request is already in progress on this run');
       r.merging = true; r.inflight += 1;
       try {
-        const mode = config.github.merge_mode;
-        const rec = latestPush(config.runs_dir, p.run_id);
-        const b = budgetOf(r);
-        const run0 = { open: true, grant_revoked: !approved, grant_expired: !(Date.parse(r.grant.expires_at) > now()), budget_ok: b.settled_micro + b.reserved_micro <= b.budget_micro && b.tool_calls <= b.max_tool_calls };
-        const repoOk = rec && r.grant.scope?.repos?.includes(rec.repo) && rec.branch === `task/${r.grant.task_id}`;
-        const facts = mode === 'dry_run' && repoOk && approved && !run0.grant_expired ? await gatherFacts({ gh, rec }) : null;
-        const ov = overseerCheck({ spec: readGrantSpec({ grantsDir: config.grants_dir, grant: r.grant, ...(specDeps ?? {}) }), rec: repoOk ? rec : null, reviews: readReviews(config.runs_dir, p.run_id), now: now(), ttlSeconds: config.overseer.review_ttl_seconds });
-        const d = evaluate({ mode, run: run0, rec: repoOk ? rec : null, facts, cfg: config.github, riskTable: risk, grant: r.grant, overseer: ov });
-        const entry = { ts: new Date(now()).toISOString(), kind: 'requestMerge', run_id: p.run_id, mode, repo: rec?.repo ?? null, branch: rec?.branch ?? null, pr: d.pr?.number ?? null, head_sha: rec?.head_sha ?? null, base_sha: rec?.base_sha ?? null,
+        if (r.merged) return { result: { eligible: true, would_merge: false, mode: 'live', checks: r.merged.checks, pr: r.merged.pr, merge: { merged: true, merge_commit_sha: r.merged.merge_commit_sha, prev_main_sha: r.merged.prev_main_sha, already_recorded: true } }, run: r }; // no GitHub call, no PUT
+        const cfgMode = config.github.merge_mode;
+        const rec0 = latestPush(config.runs_dir, p.run_id);
+        const hold = cfgMode === 'live' ? readHold(config.home) : null;
+        const liveRepo = cfgMode === 'live' && rec0 && config.github.live_repos.includes(rec0.repo) && !hold;
+        // live for a repo that is not listed, or while the hold file exists, is a dry run for this call; the decision logic itself always runs as dry_run
+        const mode = cfgMode === 'live' ? (liveRepo ? 'live' : 'dry_run') : cfgMode;
+        const evalMode = mode === 'live' ? 'dry_run' : mode;
+        const decide = async () => {
+          const rec = latestPush(config.runs_dir, p.run_id);
+          const b = budgetOf(r);
+          const run0 = { open: true, grant_revoked: !grantStillApproved(r), grant_expired: !(Date.parse(r.grant.expires_at) > now()) || monoExpired(r), budget_ok: b.settled_micro + b.reserved_micro <= b.budget_micro && b.tool_calls <= b.max_tool_calls };
+          const repoOk = rec && r.grant.scope?.repos?.includes(rec.repo) && rec.branch === `task/${r.grant.task_id}`;
+          const facts = evalMode === 'dry_run' && repoOk && !run0.grant_revoked && !run0.grant_expired ? await gatherFacts({ gh, rec }) : null;
+          const ov = overseerCheck({ spec: readGrantSpec({ grantsDir: config.grants_dir, grant: r.grant, ...(specDeps ?? {}) }), rec: repoOk ? rec : null, reviews: readReviews(config.runs_dir, p.run_id), now: now(), ttlSeconds: config.overseer.review_ttl_seconds });
+          const d = evaluate({ mode: evalMode, run: run0, rec: repoOk ? rec : null, facts, cfg: config.github, riskTable: risk, grant: r.grant, overseer: ov });
+          return { rec, run0, repoOk, facts, d };
+        };
+        const first = await decide();
+        const { rec, facts, d } = first;
+        const entry = { ts: new Date(now()).toISOString(), kind: 'requestMerge', run_id: p.run_id, mode, ...(hold ? { hold: hold.reason } : {}), repo: rec?.repo ?? null, branch: rec?.branch ?? null, pr: d.pr?.number ?? null, head_sha: rec?.head_sha ?? null, base_sha: rec?.base_sha ?? null,
           pr_head_sha: facts && !facts.pr?.error ? facts.pr.head?.sha ?? null : null, pr_base_sha: facts && !facts.pr?.error ? facts.pr.base?.sha ?? null : null, default_tip: facts && typeof facts.tip === 'string' ? facts.tip : null, mergeable_state: facts && !facts.pr?.error ? facts.pr.mergeable_state ?? null : null,
           check_runs: d.log.check_runs, paths: d.log.paths, checks: d.checks, eligible: d.eligible, would_merge: d.would_merge };
-        try { recordMerge(config.runs_dir, p.run_id, entry); } catch { throw new RequestError('merge_log_failed', 'the decision could not be recorded; no decision is returned (fail closed)'); }
-        return { result: { eligible: d.eligible, would_merge: d.would_merge, mode: d.mode, checks: d.checks, pr: d.pr }, run: r };
+        try { (mergeDeps.record ?? recordMerge)(config.runs_dir, p.run_id, entry); } catch { throw new RequestError('merge_log_failed', 'the decision could not be recorded; no decision is returned (fail closed)'); }
+        const out = { eligible: d.eligible, would_merge: d.would_merge, mode, ...(hold ? { hold: hold.reason } : {}), checks: d.checks, pr: d.pr };
+        if (mode !== 'live' || !d.eligible) return { result: out, run: r };
+        const fail = (code, message) => new RequestError(code, message);
+        const m = await liveMerge({ config, gh, runId: p.run_id, grant: r.grant, rec, first, decide, lock: liveLock, now, fail, hooks: mergeDeps.hooks ?? {}, ...(mergeDeps.record ? { record: mergeDeps.record } : {}),
+          grantOk: () => (!grantStillApproved(r) ? 'grant_revoked' : (!(Date.parse(r.grant.expires_at) > now()) || monoExpired(r)) ? 'grant_expired' : null) });
+        if (m.merged) r.merged = { merge_commit_sha: m.merge_commit_sha, prev_main_sha: m.prev_main_sha, checks: d.checks, pr: d.pr };
+        return { result: { ...out, merge: m.merged ? { merged: true, merge_commit_sha: m.merge_commit_sha, prev_main_sha: m.prev_main_sha } : { merged: false, outcome: m.outcome, error: m.error } }, run: r };
       } finally { r.merging = false; r.inflight -= 1; }
     },
   };

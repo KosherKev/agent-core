@@ -7,6 +7,7 @@ import { createFileLedgerStore } from '../src/gateway/store.js';
 import { createRunStore } from '../src/gateway/runs.js';
 import { loadCredentials } from '../src/gateway/credentials.js';
 import { createGatewayApi } from '../src/gateway/api.js';
+import { createGithubClient } from '../src/gateway/github.js';
 import { parsePriceTable, loadPriceTable } from '../src/grant/index.js';
 import { createSpendSink } from '../src/grant/index.js';
 import { canonicalize, grantHash } from '../src/gateway/grants.js';
@@ -58,13 +59,13 @@ export function tempHome({ baseUrl = 'http://127.0.0.1:9/v1', allowed, withCrede
 }
 
 /** Build the gateway API against a temp home. `priceTable` defaults to the tracked (empty) config/prices.json. */
-export function makeApi({ home, config, priceTable, fetchFn, now, logs = [] } = {}) {
+export function makeApi({ home, config, priceTable, fetchFn, now, mono, logs = [], mergeDeps, ghTimeoutMs } = {}) {
   const credentials = loadCredentials(config.credentials_file);
   const redact = makeRedactor(credentials.secrets());
   const table = priceTable ?? loadPriceTable().table;
   const store = createFileLedgerStore(config.ledger_dir, now ? { now } : {});
   const runs = createRunStore(config.runs_dir, now ? { now } : {});
-  const api = createGatewayApi({ config, store, runs, credentials, priceTable: table, approvals: approveAllIn(config), transport: fetchFn, now, log: (l) => logs.push(l), makeSink: (id) => createSpendSink(join(config.runs_dir, `${id}.spend.jsonl`), redact) });
+  const api = createGatewayApi({ config, store, runs, credentials, priceTable: table, approvals: approveAllIn(config), transport: fetchFn, now, ...(mono ? { mono } : {}), ...(ghTimeoutMs ? { github: createGithubClient({ config, credentials, timeoutMs: ghTimeoutMs }) } : {}), ...(mergeDeps ? { mergeDeps } : {}), log: (l) => logs.push(l), makeSink: (id) => createSpendSink(join(config.runs_dir, `${id}.spend.jsonl`), redact) });
   return { api, store, runs, credentials, logs };
 }
 

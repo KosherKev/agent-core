@@ -112,6 +112,14 @@
       "path": "src/gateway/merge.js"
     },
     {
+      "name": "gateway/mergecli",
+      "path": "src/gateway/mergecli.js"
+    },
+    {
+      "name": "gateway/mergelog",
+      "path": "src/gateway/mergelog.js"
+    },
+    {
       "name": "gateway/overseer",
       "path": "src/gateway/overseer.js"
     },

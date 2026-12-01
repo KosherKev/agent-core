@@ -2,6 +2,9 @@ import { readFileSync, appendFileSync, chmodSync, openSync, closeSync, fsyncSync
 import { join } from 'node:path';
 import { parseLocked, isLocked } from './lockpaths.js';
 import { tierOf, highestTier } from './risk.js';
+import { priceKey } from './prices.js';
+import { priceFor } from '../grant/index.js';
+import { readHold, writeHold, scanMerges, countForDay, dayKey } from './mergelog.js';
 
 /**
  * The merge decision (dry run only: nothing here can merge). `evaluate` is pure: it takes facts the gateway fetched from GitHub itself
@@ -49,6 +52,8 @@ export function buildPrBody({ head_sha, base_sha, changed_paths }) {
 }
 const idSafe = (s) => String(s).replace(/[^A-Za-z0-9._:-]/g, '?').slice(0, 100);
 export const prTitle = (taskId, runId) => `Task ${idSafe(taskId)} (run ${idSafe(runId)})`;
+/** The merge commit title: a fixed template over the grant's task id and the run id (both already restricted to [A-Za-z0-9._:-]; anything else would become ?). Nothing else goes in. */
+export const mergeTitle = (taskId, runId) => `Merge task ${idSafe(taskId)} (run ${idSafe(runId)})`;
 
 const call = async (fn) => { try { return await fn(); } catch (e) { return err(e); } };
 
@@ -219,4 +224,90 @@ export function evaluate({ mode, run, rec, facts, cfg, riskTable, grant, oversee
   checks.push(res('overseer', overseer.ok === true, overseer.detail));
   const eligible = checks.every((c) => c.ok);
   return { eligible, would_merge: false, mode, checks, pr: pr ? { number: pr.number, url: typeof pr.html_url === 'string' ? pr.html_url : null } : null, log: { paths: pathsLog, check_runs: crLog } };
+}
+
+/**
+ * What `github.merge_mode: "live"` needs that config.json alone cannot show: a GitHub token in the credentials, a risk table that loaded, and a price entry
+ * for the overseer model. Returns a list of messages (empty when nothing is missing); each names the missing piece and never a value. Other modes: always [].
+ * (live_repos and the overseer section are checked by validateConfig.)
+ */
+export function liveStartProblems({ config, credentials, priceTable, riskTable }) {
+  if (config.github.merge_mode !== 'live') return [];
+  const out = [];
+  if (!credentials?.githubToken?.()) out.push('github.merge_mode "live" requires a GitHub token in the credentials file');
+  if (!riskTable) out.push('github.merge_mode "live" requires a valid risk table');
+  let price = null;
+  try { price = config.overseer.provider && config.overseer.model ? priceFor(priceTable, priceKey(config.overseer.provider, config.overseer.model)) : null; } catch { price = null; }
+  if (price === null || price === undefined) out.push('github.merge_mode "live" requires a price entry for the overseer model in config/prices.json');
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// Live merge (github.merge_mode "live", a repo in github.live_repos). The only place in the gateway that can merge.
+// ---------------------------------------------------------------------------------------------------------------------------------------
+
+/** Outcomes where GitHub definitely refused (a 4xx or rate limit): the PR was not merged. Anything else (network, timeout, 5xx, a bad body) leaves the outcome unknown. */
+const DEFINITE_REFUSAL = /^(http_4\d\d|rate_limited)$/;
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const decisionSig = ({ d, facts }) => ({ checks: d.checks, eligible: d.eligible, tip: facts && typeof facts.tip === 'string' ? facts.tip : null, head: facts?.pr && !isErr(facts.pr) ? facts.pr.head?.sha ?? null : null, base: facts?.pr && !isErr(facts.pr) ? facts.pr.base?.sha ?? null : null });
+
+/**
+ * liveMerge({ config, gh, runId, grant, rec, first, decide, lock, grantOk, record, now, fail, hooks }) -> { merged, merge_commit_sha, prev_main_sha, pr } | { merged:false, outcome, error }
+ * Called only after the first decision came back eligible. `fail(code, message)` builds the error to throw (a refusal). Sequence:
+ *   already-merged check; the global lock (busy, no waiting); preconditions (hold, unknown outcomes, daily cap, grant); a SECOND full decision that must equal the first;
+ *   fsynced merge_attempt line; the PUT; on 200 a re-read of the PR and of the merge commit's first parent; merge_result line.
+ * The lock is released on every path. An outcome that is not known blocks all merging (hold file) until an operator resolves it. Nothing is retried.
+ */
+export async function liveMerge({ config, gh, runId, grant, rec, first, decide, lock, grantOk, record = recordMerge, now, fail, hooks = {} }) {
+  const pr0 = first.facts?.pr;
+  if (!pr0 || isErr(pr0) || pr0.merged === true || pr0.state !== 'open') throw fail('already_merged', 'the pull request is already merged or closed; no merge call was made');
+  if (lock.held) throw fail('busy', 'another live merge is in progress on this gateway; refusing');
+  lock.held = true;
+  try {
+    const gcfg = config.github;
+    if (gcfg.merge_mode !== 'live' || !gcfg.live_repos.includes(rec.repo)) throw fail('merge_mode_not_live', 'live merging is not enabled for this repository; refusing');
+    if (readHold(config.home)) throw fail('merge_hold', 'merging is on hold (merge.hold exists); refusing');
+    let scan; try { scan = scanMerges(config.runs_dir); } catch { throw fail('merge_log_unreadable', 'the merge records could not be read; refusing (fail closed)'); }
+    if (scan.pending.length || scan.unconfirmed.length) throw fail('merge_outcome_unknown', 'an earlier merge has an unknown outcome that nobody has resolved; refusing');
+    if (countForDay(scan, dayKey(now())) >= gcfg.max_merges_per_day) throw fail('daily_cap_reached', `the daily merge cap (${gcfg.max_merges_per_day}) is reached; refusing`);
+    const g = grantOk(); if (g) throw fail(g, g === 'grant_revoked' ? 'the grant for this run is no longer approved; refusing' : 'the grant for this run has expired; refusing');
+    // (c) a second, complete evaluation against fresh facts; it must agree with the first in every check
+    const second = await decide();
+    if (!second.facts || !same(decisionSig(first), decisionSig(second)) || !second.d.eligible) throw fail('decision_changed', 'the second evaluation differs from the first; no merge call was made');
+    const pr = second.facts.pr; const prev = second.facts.tip; const head = rec.head_sha;
+    if (typeof prev !== 'string' || !SHA.test(prev) || pr.head?.sha !== head) throw fail('decision_changed', 'the pull request head or the default branch tip is not usable; no merge call was made');
+    const base = { run_id: runId, repo: rec.repo, pr: pr.number, head_sha: head, prev_main_sha: prev };
+    // (d) the attempt is on disk before anything is sent
+    try { record(config.runs_dir, runId, { kind: 'merge_attempt', ...base, ts: new Date(now()).toISOString() }); } catch { throw fail('merge_log_failed', 'the merge attempt could not be recorded; no merge call was made'); }
+    hooks.afterAttempt?.();
+    // (e) the one merge call
+    let resp = null; let err = null;
+    try { resp = await gh.mergePull(rec.repo, pr.number, { sha: head, title: mergeTitle(grant.task_id, runId) }); } catch (e) { err = e; }
+    const result = (extra) => record(config.runs_dir, runId, { kind: 'merge_result', run_id: runId, ...extra, ts: new Date(now()).toISOString() });
+    const unconfirmed = (error) => {
+      result({ merged: false, outcome: 'merge_unconfirmed', ...(error ? { error } : {}) });
+      try { writeHold(config.home, { reason: 'merge_unconfirmed', run_id: runId, ts: new Date(now()).toISOString() }); } catch { /* the unresolved record still blocks every merge */ }
+      return fail('merge_unconfirmed', 'the merge call was sent but the result could not be confirmed; merging is on hold until an operator resolves it (agent merge:resolve)');
+    };
+    if (err) {
+      const cls = typeof err?.kind === 'string' ? err.kind : 'error';
+      if (!DEFINITE_REFUSAL.test(cls)) throw unconfirmed(cls); // timeout, network, 5xx, bad body: the merge may have happened
+      result({ merged: false, error: cls });
+      return { merged: false, outcome: 'merge_failed', error: cls, pr: pr.number };
+    }
+    // (f) confirm: the PR reads as merged and the merge commit's first parent is the tip seen before the call
+    const mergeSha = typeof resp?.sha === 'string' && SHA.test(resp.sha) ? resp.sha : null;
+    if (resp?.merged !== true || !mergeSha) throw unconfirmed('bad_response');
+    let confirmed = false;
+    try {
+      const after = await gh.getPull(rec.repo, pr.number);
+      const cmp = await gh.compare(rec.repo, prev, mergeSha);
+      const commit = Array.isArray(cmp?.commits) ? cmp.commits.find((c) => c?.sha === mergeSha) : null;
+      confirmed = after?.merged === true && after?.merge_commit_sha === mergeSha && Array.isArray(commit?.parents) && commit.parents[0]?.sha === prev;
+    } catch { confirmed = false; }
+    if (!confirmed) throw unconfirmed(null);
+    result({ merged: true, merge_commit_sha: mergeSha, prev_main_sha: prev });
+    return { merged: true, merge_commit_sha: mergeSha, prev_main_sha: prev, pr: pr.number };
+  } finally { lock.held = false; }
 }

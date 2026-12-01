@@ -9,6 +9,7 @@ export const HEAD = 'b'.repeat(40);
 export const OLD_TIP = 'c'.repeat(40);
 export const REPO = 'acme/widgets';
 export const FUTURE = '2099-01-01T00:00:00Z';
+export const MERGE_SHA = 'd'.repeat(40);
 const b64 = (t) => Buffer.from(t).toString('base64');
 
 /** The facts of a healthy world; tests copy and break one thing. */
@@ -39,7 +40,7 @@ export async function startFakeGithub(world, { override } = {}) {
       const url = new URL(req.url, 'http://x');
       const body = chunks.length ? Buffer.concat(chunks).toString('utf8') : '';
       requests.push({ method: req.method, path: req.url, pathname: url.pathname, query: url.searchParams, headers: req.headers, body });
-      const send = ({ status = 200, body: b, raw, headers = {}, delay = 0 }) => setTimeout(() => { res.writeHead(status, { 'content-type': 'application/json', ...headers }); res.end(raw !== undefined ? raw : JSON.stringify(b)); }, delay);
+      const send = ({ status = 200, body: b, raw, headers = {}, delay = 0, destroy }) => setTimeout(() => { if (destroy) { req.socket.destroy(); return; } res.writeHead(status, { 'content-type': 'application/json', ...headers }); res.end(raw !== undefined ? raw : JSON.stringify(b)); }, delay);
       const o = override?.(req, url, body);
       if (o) return send(o);
       const m = (re) => re.exec(url.pathname);
@@ -50,6 +51,13 @@ export async function startFakeGithub(world, { override } = {}) {
       if (req.method === 'POST' && m(/^\/repos\/[^/]+\/[^/]+\/pulls$/)) { const j = JSON.parse(body); world.created = j; return send({ status: 201, body: { number: 9, html_url: 'https://github.example/acme/widgets/pull/9', ...j } }); }
       if (req.method === 'GET' && (x = m(/^\/repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/))) return send({ body: world.pr });
       if (req.method === 'GET' && m(/\/check-runs$/)) return send({ body: world.checks });
+      if (req.method === 'PUT' && m(/^\/repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/merge$/)) {
+        // a merge: applied to the world (the PR reads as merged afterwards) unless world.mergeApplies === false
+        world.mergeBody = JSON.parse(body);
+        if (world.mergeApplies !== false) world.pr = { ...world.pr, state: 'closed', merged: true, merge_commit_sha: MERGE_SHA };
+        return send({ body: { sha: MERGE_SHA, merged: true, message: 'Pull Request successfully merged' } });
+      }
+      if (req.method === 'GET' && url.pathname.endsWith(`...${MERGE_SHA}`)) return send({ body: { commits: [{ sha: MERGE_SHA, parents: [{ sha: world.mergeParent ?? world.tip }, { sha: HEAD }] }], files: [] } });
       if (req.method === 'GET' && m(/\/compare\//)) return send({ body: world.compare });
       if (req.method === 'GET' && m(/\/contents\/\.github\/locked-paths\.txt$/)) return send({ body: { type: 'file', encoding: 'base64', content: b64(world.lockedText) } });
       return send({ status: 404, body: { message: 'Not Found' } });
@@ -60,23 +68,25 @@ export async function startFakeGithub(world, { override } = {}) {
 }
 
 /** A gateway home pointed at the fake GitHub, with an open run `r1` (grant task t1) and a push record for it, as pushBranch would have left. */
-export async function mergeScenario({ world = goodWorld(), mode = 'dry_run', override, grantOver = {}, rec = {}, noRecord = false, tempOpts = {}, clock, reviewed = true, overseerCfg, specText = 'Write docs/a.md saying hello.' } = {}) {
+export async function mergeScenario({ world = goodWorld(), mode = 'dry_run', override, grantOver = {}, rec = {}, noRecord = false, tempOpts = {}, clock, reviewed = true, overseerCfg, mono, mergeDeps, runId = 'r1', taskId = 't1', ghTimeoutMs, specText = 'Write docs/a.md saying hello.' } = {}) {
   const fake = await startFakeGithub(world, { override });
   const t = tempHome({ github: { api_base: fake.url, merge_mode: mode, ...tempOpts }, githubToken: TOKEN, overseer: overseerCfg });
-  const m = makeApi({ ...t, ...(clock ? { now: () => clock.t } : {}) });
-  const grant = makeGrant({ task_id: 't1', scope: { repos: [REPO], paths: ['docs/', 'src/'] }, allowed_risk_tiers: ['low', 'medium'], expires_at: FUTURE, ...grantOver });
+  const m = makeApi({ ...t, ...(ghTimeoutMs ? { ghTimeoutMs } : {}), ...(clock ? { now: () => clock.t } : {}), ...(mono ? { mono: () => mono.t } : {}), ...(mergeDeps ? { mergeDeps } : {}) });
+  world.pr = { ...world.pr, head: { ...world.pr.head, ref: `task/${taskId}` } };
+  const grant = makeGrant({ task_id: taskId, scope: { repos: [REPO], paths: ['docs/', 'src/'] }, allowed_risk_tiers: ['low', 'medium'], expires_at: FUTURE, ...grantOver });
   let n = 0;
   const call = (method, params) => m.api.handle({ id: ++n, method, params });
-  const o = await call('openRun', { run_id: 'r1', grant });
+  const o = await call('openRun', { run_id: runId, grant });
   if (!o.ok) throw new Error(JSON.stringify(o));
-  const record = { ts: '2026-11-29T00:00:00.000Z', run_id: 'r1', repo: REPO, branch: 'task/t1', head_sha: HEAD, base_sha: TIP, changed_paths: ['docs/a.md'], bundle_sha256: 'f'.repeat(64), ...rec };
-  const pushes = join(t.config.runs_dir, 'r1.pushes.jsonl');
+  const fname = runId.replace(/:/g, '_');
+  const record = { ts: '2026-11-29T00:00:00.000Z', run_id: runId, repo: REPO, branch: `task/${taskId}`, head_sha: HEAD, base_sha: TIP, changed_paths: ['docs/a.md'], bundle_sha256: 'f'.repeat(64), ...rec };
+  const pushes = join(t.config.runs_dir, `${fname}.pushes.jsonl`);
   if (!noRecord) { writeFileSync(pushes, `${JSON.stringify(record)}\n`, { mode: 0o600 }); }
   // an approving review of the pushed head, as requestReview would have recorded it (reviewed:false leaves none)
-  const reviews = join(t.config.runs_dir, 'r1.reviews.jsonl');
+  const reviews = join(t.config.runs_dir, `${fname}.reviews.jsonl`);
   const specSha = specText ? writeSpecFor(t.config, grant, specText) : null;
-  if (reviewed && !noRecord) writeFileSync(reviews, `${JSON.stringify({ ts: new Date(clock ? clock.t : Date.now()).toISOString(), run_id: 'r1', repo: REPO, branch: 'task/t1', head_sha: record.head_sha, base_sha: record.base_sha, verdict: 'approve', reasons: [], model: 'm', provider: 'ovp', spec_sha256: specSha })}\n`, { mode: 0o600 });
-  const merges = join(t.config.runs_dir, 'r1.merges.jsonl');
+  if (reviewed && !noRecord) writeFileSync(reviews, `${JSON.stringify({ ts: new Date(clock ? clock.t : Date.now()).toISOString(), run_id: runId, repo: REPO, branch: `task/${taskId}`, head_sha: record.head_sha, base_sha: record.base_sha, verdict: 'approve', reasons: [], model: 'm', provider: 'ovp', spec_sha256: specSha })}\n`, { mode: 0o600 });
+  const merges = join(t.config.runs_dir, `${fname}.merges.jsonl`);
   const lines = () => (existsSync(merges) ? readFileSync(merges, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   return { fake, t, m, world, grant, call, specSha, merges, pushes, reviews, lines, config: t.config, close: () => fake.close() };
 }

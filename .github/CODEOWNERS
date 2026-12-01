@@ -47,3 +47,4 @@
 /test/gateway-overseer.test.js @KosherKev
 /test/gateway-grant-spec.test.js @KosherKev
 /test/gateway-m1b3c.test.js @KosherKev
+/test/gateway-m1b4.test.js @KosherKev

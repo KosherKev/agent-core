@@ -308,9 +308,9 @@ test('buildPrBody caps the path list at 200 and reduces every path to the safe a
 test('METHODS lists openPullRequest and requestMerge, and the server dispatches both', () => {
   assert.ok(METHODS.includes('openPullRequest') && METHODS.includes('requestMerge'));
 });
-test('config: merge_mode live is refused with the M1b-4 message; off and dry_run pass; defaults are off, the two required checks and app 15368', () => {
+test('config: merge_mode live needs its pieces (see gateway-m1b4); off and dry_run pass; defaults are off, the two required checks and app 15368', () => {
   const home = '/tmp/h'; const mk = (github) => ({ ...defaultConfig({ gatewayUid: 1, runnerUid: 2, socketDir: '/run/x' }), ...(github ? { github } : {}) });
-  const v = validateConfig(mk({ merge_mode: 'live' }), home); assert.equal(v.valid, false); assert.match(v.errors.join(), /not available until M1b-4/);
+  const v = validateConfig(mk({ merge_mode: 'live' }), home); assert.equal(v.valid, false); assert.match(v.errors.join(), /requires github.live_repos/);
   for (const m of ['off', 'dry_run']) assert.equal(validateConfig(mk({ merge_mode: m }), home).valid, true);
   for (const bad of [{ merge_mode: 'yes' }, { merge_mode: 1 }, { api_base: 'http://api.github.com' }, { api_base: 'https://api.github.com/v3' }, { api_base: 'http://127.0.0.1' }, { api_base: 'https://u:p@x.test' }, { required_checks: [] }, { required_checks: ['a', 'a'] }, { required_checks: ['a\nb'] }, { required_checks: 'tests' }, { checks_app_id: 0 }, { checks_app_id: 1.5 }]) assert.equal(validateConfig(mk(bad), home).valid, false, JSON.stringify(bad));
   const d = validateConfig(mk(), home).config.github;
