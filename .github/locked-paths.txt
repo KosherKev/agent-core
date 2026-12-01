@@ -47,3 +47,4 @@ test/gateway-m1b3b.test.js
 test/gateway-overseer.test.js
 test/gateway-grant-spec.test.js
 test/gateway-m1b3c.test.js
+test/gateway-m1b4.test.js
