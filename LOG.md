@@ -1,5 +1,22 @@
 # LOG
 
+## Docs: gateway proof status
+- What changed:
+  1. "openPullRequest and requestMerge": the "NOT yet proven on Linux or against real GitHub" paragraph is replaced by the spec's sentence pointing to "Proof record"; the sentence "This slice never calls a merge endpoint ..." is unchanged.
+  2. `requestMerge({ run_id })` paragraph: only "and `would_merge` is always `false` in this slice" replaced with the spec's wording.
+  3. "Live merge (M1b-4)": the "NOT yet proven ..." sentence up to "comes first;" replaced with the spec's wording; the go-live bar sentence is untouched.
+  4. "Decision lines (M1b-6)": the first sentence (with the dangling clause) rewritten exactly as specified; later sentences unchanged.
+  5. New subsection "Gateway proofs, 2026-12-01 to 2026-12-02 (M1b-4 to M1b-7)" at the end of "Proof record": Results, the (h) table, the dated index of earlier proofs, and Not yet proven.
+- Facts compared with the spec: the Results bullets, the four (h) rows (commits, PR numbers, 64-hex values, file counts 102, 103, 104, 105, recorded-on text), the eight earlier-proof names and dates, and the seven not-yet-proven items were pasted from the spec text and compared with it by script (exact substring match of each spec line in the file); the go-live bar wording was not edited and its sentence occurs once.
+- Checks run and their output:
+  - `git diff --name-only` before this entry: `docs/gateway.md` only (LOG.md is this entry).
+  - `grep -n "NOT yet proven" docs/gateway.md`: matches only the M1b-1 note (line 57). The pushBranch note reads "Not yet proven on Linux" (different capitalisation) and is unchanged; the new heading is "Not yet proven (as of ...)".
+  - "always `false` in this slice" and "(the evaluation mode: a held home": 0 occurrences. The go-live bar sentence: 1 occurrence.
+  - Sensitive-string counts, base then now: `servermac` 4 and 4, `agentgw` 27 and 27, `/Users/` 1 and 1, `/var/` 12 and 12, `agentproof` 1 and 1, `Mac mini` 0 and 0, `ghp_` 0 and 0, `xai-` 0 and 0, `Bearer ` 0 and 0 (nothing new; `xai/grok-4.3` is the model id as given in the spec).
+  - Backticked repo paths in the changed lines (`src/gateway/github.js`, `src/gateway/merge.js`) exist; `KosherKev/agent-core`, `KosherKev/agent-sandbox` and `xai/grok-4.3` are names, not repo paths.
+  - Suite, Node 22.23.5: unit tests 1029, pass 1029, fail 0; acceptance tests 43, pass 43, fail 0. Node 24.22.3: unit 1029, pass 1029, fail 0; acceptance 43, pass 43, fail 0. Same as before the change.
+- Not done / surprises: the spec expected the `NOT yet proven` grep to match the M1b-2 note too; that note is capitalised "Not yet proven" so only the M1b-1 note matches the exact-case grep. Both notes were left as they are. The existing "servermac", "agentgw", `/Users/`, `/var/` and "agentproof" strings elsewhere in the file pre-date this task and were not touched.
+
 ## M1b-7
 - What changed:
   1. `parseVerdict`: an `approve` is valid only with `reasons` an array of 1 to 5 strings, each non-blank after trimming and at most 200 characters; anything else is `block` with the single reason `approve_without_reason`, returned as the same frozen shape with the same `unparseable` flag as `unparseable`, so everything downstream (record, no retry, `blocked` overseer check) is unchanged. `block` verdicts keep the lenient reasons handling. The system prompt is not touched.
