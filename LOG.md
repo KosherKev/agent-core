@@ -1,5 +1,20 @@
 # LOG
 
+## Docs: gateway proof status update (M1b-8, decision 6)
+- What changed:
+  1. Subsection heading renamed to `(M1b-4 to M1b-8)`; no other existing Part A to C text reworded.
+  2. Part A: three bullets added at the end (overseer repeatability baseline; M1b-8; real dry-run decision 6).
+  3. Part B: one table row added for `b8a2811` (M1b-8).
+  4. Part D body replaced with the specified list; heading date changed to `(as of 2026-12-02 12:51 UTC)`.
+  5. New subsection `### Who can merge to agent-core main (as of 2026-12-02)` directly after Part D, with the six specified statements.
+- Facts compared with the spec: the three Part A bullets, the Part B row (commit `b8a2811`, the 64-hex value, 106 files, recorded-on text), the Part D list (including `1 of 5 counted`, `about 14 percent`, `20 of 20`) and the six merge statements were pasted from the spec text; the added lines equal the spec lines. Branch `de15aac`, lock commit `d0d9686`, merge `b8a2811`, install `e6bdd64`, PR 60, decisions 1 to 6, dates and counts (5 of 10, 10 times, 20 of 20, five cases) match the spec.
+- Checks run and their output:
+  - `git diff --name-only`: `docs/gateway.md` (plus LOG.md with this entry). The only removed lines are the old heading, the old Part D heading, and the three Part D bullets that changed; the other Part D bullets are unchanged lines.
+  - Go-live bar sentence `5 real dry-run decisions that agree check by check, 3 sandbox live merges, one revert drill`: 1 occurrence, unchanged.
+  - Sensitive-string counts, base then now: `servermac` 4 and 4, `agentgw` 27 and 27, `/Users/` 1 and 1, `/var/` 12 and 12, `agentproof` 1 and 1, `Mac mini` 0 and 0, `ghp_` 0 and 0, `xai-` 0 and 0, `Bearer ` 0 and 0 (nothing new; `xai/grok-4.3` is the model id as given in the spec).
+  - Suite, Node 22.23.5: unit tests 1033, pass 1033, fail 0; acceptance 43, pass 43, fail 0. Node 24.22.3: unit 1033, pass 1033, fail 0; acceptance 43, pass 43, fail 0. Same as before the change.
+- Not done / surprises: none. The pre-existing host-name, user-name and path strings were not touched.
+
 ## M1b-8
 - What changed:
   1. `src/gateway/overseer.js`: the last element of the `SYSTEM_PROMPT` array is replaced by the specified sentence (1 to 5 reasons for either verdict, what an approve's reasons must state, an empty array is an invalid answer). Nothing else in the file changed (`git diff` shows one removed and one added line).
