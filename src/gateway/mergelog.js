@@ -66,7 +66,7 @@ export function scanMerges(runsDir) {
         else if (e.outcome === 'merge_unconfirmed') unconf = { run_id: e.run_id, repo: a?.repo ?? null, pr: a?.pr ?? null, ts: e.ts, attempt_ts: a?.ts ?? e.ts };
       } else if (e.kind === 'merge_resolution') {
         const a = pending ?? unconf;
-        if (a && e.merged === true) out.merged.push({ run_id: a.run_id, repo: a.repo, pr: a.pr, ts: a.attempt_ts ?? a.ts, merge_commit_sha: typeof e.merge_commit_sha === 'string' && /^[0-9a-f]{40}$/.test(e.merge_commit_sha) ? e.merge_commit_sha : null, prev_main_sha: null, head_sha: a.head_sha ?? null, resolved: true });
+        if (a && e.merged === true) out.merged.push({ run_id: a.run_id, repo: a.repo, pr: a.pr, ts: a.attempt_ts ?? a.ts, merge_commit_sha: typeof e.merge_commit_sha === 'string' && /^[0-9a-f]{40}$/.test(e.merge_commit_sha) ? e.merge_commit_sha : null, prev_main_sha: null, head_sha: a.head_sha ?? null, resolved: true, sha_verified: e.sha_verified === true });
         pending = null; unconf = null;
       }
     }

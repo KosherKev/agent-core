@@ -428,11 +428,12 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         };
         const first = await decide();
         const { rec, facts, d } = first;
-        const entry = { ts: new Date(now()).toISOString(), kind: 'requestMerge', run_id: p.run_id, mode, ...(hold ? { hold: hold.reason } : {}), repo: rec?.repo ?? null, branch: rec?.branch ?? null, pr: d.pr?.number ?? null, head_sha: rec?.head_sha ?? null, base_sha: rec?.base_sha ?? null,
+        const wouldMerge = liveRepo === true && d.eligible === true; // live mode, listed repo, no hold, eligible: what this call will go on to do
+        const entry = { ts: new Date(now()).toISOString(), kind: 'requestMerge', run_id: p.run_id, mode, config_mode: cfgMode, ...(hold ? { hold: hold.reason } : {}), repo: rec?.repo ?? null, branch: rec?.branch ?? null, pr: d.pr?.number ?? null, head_sha: rec?.head_sha ?? null, base_sha: rec?.base_sha ?? null,
           pr_head_sha: facts && !facts.pr?.error ? facts.pr.head?.sha ?? null : null, pr_base_sha: facts && !facts.pr?.error ? facts.pr.base?.sha ?? null : null, default_tip: facts && typeof facts.tip === 'string' ? facts.tip : null, mergeable_state: facts && !facts.pr?.error ? facts.pr.mergeable_state ?? null : null,
-          check_runs: d.log.check_runs, paths: d.log.paths, checks: d.checks, eligible: d.eligible, would_merge: d.would_merge };
+          check_runs: d.log.check_runs, paths: d.log.paths, checks: d.checks, eligible: d.eligible, would_merge: wouldMerge };
         try { (mergeDeps.record ?? recordMerge)(config.runs_dir, p.run_id, entry); } catch { throw new RequestError('merge_log_failed', 'the decision could not be recorded; no decision is returned (fail closed)'); }
-        const out = { eligible: d.eligible, would_merge: d.would_merge, mode, ...(hold ? { hold: hold.reason } : {}), checks: d.checks, pr: d.pr };
+        const out = { eligible: d.eligible, would_merge: wouldMerge, mode, ...(hold ? { hold: hold.reason } : {}), checks: d.checks, pr: d.pr };
         if (cfgMode === 'live' && hold) throw new RequestError('merge_hold', 'merging is on hold (merge.hold exists); refusing'); // the decision line above is already recorded
         if (mode !== 'live' || !d.eligible) return { result: out, run: r };
         const fail = (code, message) => new RequestError(code, message);
