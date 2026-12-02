@@ -100,6 +100,9 @@ export function readReviews(runsDir, runId) {
 /** Highest `reviews_seen` among the clear lines (0 when none): review lines before that position no longer count. */
 export const clearedFrom = (clears) => (Array.isArray(clears) ? clears : []).reduce((m, c) => (Number.isSafeInteger(c?.reviews_seen) && c.reviews_seen > m ? c.reviews_seen : m), 0);
 
+/** The review lines at or after the last clear that did not fail to run (no `error`): what the per-run review cap counts. */
+export const countedReviews = (reviews, clears) => { const from = clearedFrom(clears); return (Array.isArray(reviews) ? reviews : []).filter((x, i) => i >= from && (x.error === undefined || x.error === null)).length; };
+
 /** Append one clear line to <runs_dir>/<run_id>.review-clears.jsonl (0600, flushed). Throws on any failure. */
 export function recordClear(runsDir, runId, rec) {
   const file = fileOf(runsDir, runId, 'review-clears.jsonl');

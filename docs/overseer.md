@@ -60,7 +60,7 @@ A real decision counted toward the go-live bar therefore rests on one stochastic
 ## Blocks are sticky
 - Any recorded block, on any head of the run and including blocks recorded without a model call, makes the overseer check fail with `blocked_earlier` until a human runs `agent review:clear <run_id> --note <text>` (gateway user only). When the last review of the current head is itself a block, the detail stays `blocked`.
 - A review that failed to run (one with an `error`) is not a block.
-- The cap `overseer.max_reviews_per_run` (integer 1 to 10, default 3) counts the review lines of a run since the last clear. Past it `requestReview` refuses with `review_cap`, records nothing and calls no model.
+- The cap `overseer.max_reviews_per_run` (integer 1 to 10, default 3) counts the review lines of a run since the last clear that did not fail to run. Past it `requestReview` refuses with `review_cap`, records nothing and calls no model. `agent review:clear` also works on a run that has reached the cap with no block. Failed reviews are bounded by the monthly overseer spend cap, not by the review cap.
 - The reason (replay 7): the same diff, the same task spec and the same model gave a block on the first review and an approve on the second. Before this rule only the last review of the head counted, so a runner could ask again until it got an approve.
 - A runner can still push a new commit, but it cannot erase an earlier block: the socket has no clear operation. The clear is a line appended to `<run_id>.review-clears.jsonl` (0600); no review line is ever edited or deleted.
 - Friction accepted: a false block needs a human clear.

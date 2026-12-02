@@ -14,7 +14,7 @@ import { createGithubClient } from './github.js';
 import { gatherFacts, evaluate, latestPush, recordMerge, buildPrBody, prTitle, liveMerge } from './merge.js';
 import { readHold } from './mergelog.js';
 import { loadRiskTable } from './risk.js';
-import { buildMessages, parseVerdict, diffText, runnerProviders, recordReview, readReviews, readClears, clearedFrom, overseerCheck, readGrantSpec, createOverseerSpend, worstCase, sha256, MAX_TOKENS } from './overseer.js';
+import { buildMessages, parseVerdict, diffText, runnerProviders, recordReview, readReviews, readClears, countedReviews, overseerCheck, readGrantSpec, createOverseerSpend, worstCase, sha256, MAX_TOKENS } from './overseer.js';
 
 
 export const GATEWAY_VERSION = 'm1a.1';
@@ -344,9 +344,8 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       const price = priceFor(priceTable, key);
       if (price === null || price === undefined) throw new RequestError('no_price', 'no trusted price for the overseer model; refusing');
       if (!credentials.get(ov.provider)) throw new RequestError('credential', 'no credential for the overseer provider; refusing');
-      // the review cap: reviews recorded since the last human clear; nothing is recorded and no model is called past it
-      const sinceClear = readReviews(config.runs_dir, p.run_id).length - clearedFrom(readClears(config.runs_dir, p.run_id));
-      if (sinceClear >= ov.max_reviews_per_run) throw new RequestError('review_cap', 'the review limit for this run is reached; a human must clear it (agent review:clear); refusing');
+      // the review cap: reviews that ran since the last human clear (a review that failed to run does not count); nothing is recorded and no model is called past it
+      if (countedReviews(readReviews(config.runs_dir, p.run_id), readClears(config.runs_dir, p.run_id)) >= ov.max_reviews_per_run) throw new RequestError('review_cap', 'the review limit for this run is reached; a human must clear it (agent review:clear); refusing');
       r.merging = true; r.reviewing = true; r.inflight += 1;
       const ghFail = (e) => new RequestError('github_error', `GitHub request failed: ${typeof e?.kind === 'string' ? e.kind : 'error'}`);
       try {

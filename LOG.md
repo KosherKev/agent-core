@@ -1,5 +1,18 @@
 # LOG
 
+## M1b-10: clear at the review cap
+- What changed:
+  1. `src/gateway/overseer.js`: new exported `countedReviews(reviews, clears)`, the number of review lines at or after `clearedFrom(clears)` with no `error` (undefined or null).
+  2. `src/gateway/api.js`, `requestReview`: the cap test is now `countedReviews(readReviews(...), readClears(...)) >= ov.max_reviews_per_run`; same error and same position.
+  3. `src/gateway/reviewcli.js`: "nothing to clear" only when no counting block exists and `countedReviews` is below `overseer.max_reviews_per_run` from the loaded config; if the config gives no valid cap the command refuses and writes nothing. `reviews_seen` is still the number of well-formed review lines.
+  4. The success message is unchanged.
+  5. `docs/overseer.md` "Blocks are sticky": the cap line and the clear line changed as specified; no other line touched.
+  6. `test/gateway-m1b10.test.js` (new, 8 tests).
+  7. No assertion in `test/gateway-m1b9.test.js` encoded the old behavior; it passes unchanged and no other existing test was touched.
+- Tests: countedReviews with several clears and null errors; countedReviews over files with malformed review and clear lines; errored reviews do not count toward the cap (three errored, the fourth request runs); the cap counts approvals and blocks, and at the cap with approvals only `review:clear` succeeds and the cap resets; below the cap with no block `review:clear` still refuses (also with errored lines only); at the cap with no block it succeeds with `reviews_seen` counting errored lines; with a counting block it still succeeds; the other refusals (not the gateway user, no note, unknown run) still hold at the cap. Counts: unit 1050 before, 1058 after (8 new); acceptance 43 before and after. Mutations: the old cap count (errored lines counted) turned 4 tests red, including the errored-reviews test; the old refusal (block required) turned 2 tests red, including the cap-without-block tests.
+- Checks run and their output: changed files: `src/gateway/overseer.js`, `src/gateway/api.js`, `src/gateway/reviewcli.js`, `docs/overseer.md`, `test/gateway-m1b10.test.js`, `LOG.md`; `self-model.json` unchanged (`check:self-model` up to date, no regeneration needed). Suite, Node 22.23.5: unit tests 1058, pass 1058, fail 0; acceptance 43, pass 43, fail 0. Node 24.22.3: unit 1058, pass 1058, fail 0; acceptance 43, pass 43, fail 0. grep of the added lines for host names, user names and absolute paths: 0 matches (count only).
+- Not done / surprises: `docs/PLAYBOOK.md` is not on main yet, so it was not followed. The precondition held: M1b-9 is on main (`reviewcli.js` exists, `overseerCheck` takes `clears`). Node 20 not run.
+
 ## Docs: gateway proof status update (M1b-8, decision 6)
 - What changed:
   1. Subsection heading renamed to `(M1b-4 to M1b-8)`; no other existing Part A to C text reworded.
