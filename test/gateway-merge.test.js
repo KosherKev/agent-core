@@ -47,7 +47,7 @@ for (const [name, mutate, detail, expectFailed] of [
   ['mergeable_state unknown', (w) => { w.pr.mergeable_state = 'unknown'; }, /retry/, ['up_to_date']],
   ['mergeable_state behind', (w) => { w.pr.mergeable_state = 'behind'; }, /behind main/, ['up_to_date']],
   ['mergeable_state dirty', (w) => { w.pr.mergeable_state = 'dirty'; }, /^conflicts$/, ['up_to_date']],
-  ['mergeable_state blocked', (w) => { w.pr.mergeable_state = 'blocked'; }, /^blocked_by_rules$/, ['up_to_date']],
+  ['mergeable_state blocked', (w) => { w.pr.mergeable_state = 'blocked'; }, /^current with main; GitHub reports blocked by rules \(usually the required checks: see checks\)$/, ['up_to_date']],
   ['an unrecognized mergeable_state', (w) => { w.pr.mergeable_state = 'weird'; }, /^unrecognized_state$/, ['up_to_date']],
   ['a null mergeable_state', (w) => { w.pr.mergeable_state = null; }, /retry/, ['up_to_date']],
 ]) test(`requestMerge: ${name} refuses up_to_date`, async () => {

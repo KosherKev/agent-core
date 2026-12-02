@@ -143,13 +143,14 @@ for (const [name, reply] of [
   } finally { await s.close(); }
 });
 
-test('parseVerdict: reasons are kept up to 5 strings of 200 chars, otherwise discarded; a block with odd reasons stays a block', () => {
+test('parseVerdict: an approve keeps 1 to 5 usable reasons (M1b-7: otherwise approve_without_reason); a block with odd reasons stays a block', () => {
   assert.deepEqual(parseVerdict('{"verdict":"approve","reasons":["a","b"]}'), { verdict: 'approve', reasons: ['a', 'b'] });
-  assert.deepEqual(parseVerdict('{"verdict":"approve"}'), { verdict: 'approve', reasons: [] });
-  assert.deepEqual(parseVerdict(JSON.stringify({ verdict: 'approve', reasons: ['1', '2', '3', '4', '5', '6'] })), { verdict: 'approve', reasons: [] });
-  assert.deepEqual(parseVerdict(JSON.stringify({ verdict: 'approve', reasons: ['x'.repeat(201)] })), { verdict: 'approve', reasons: [] });
+  const NR = { verdict: 'block', reasons: ['approve_without_reason'], unparseable: true };
+  assert.deepEqual(parseVerdict('{"verdict":"approve"}'), NR);
+  assert.deepEqual(parseVerdict(JSON.stringify({ verdict: 'approve', reasons: ['1', '2', '3', '4', '5', '6'] })), NR);
+  assert.deepEqual(parseVerdict(JSON.stringify({ verdict: 'approve', reasons: ['x'.repeat(201)] })), NR);
   assert.deepEqual(parseVerdict(JSON.stringify({ verdict: 'approve', reasons: ['x'.repeat(200)] })).reasons.length, 1);
-  assert.deepEqual(parseVerdict('{"verdict":"approve","reasons":[1]}'), { verdict: 'approve', reasons: [] });
+  assert.deepEqual(parseVerdict('{"verdict":"approve","reasons":[1]}'), NR);
   assert.deepEqual(parseVerdict('{"verdict":"block","reasons":"x"}'), { verdict: 'block', reasons: [] });
   assert.equal(parseVerdict(undefined).verdict, 'block'); assert.equal(parseVerdict(5).verdict, 'block');
 });
