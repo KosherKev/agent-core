@@ -31,8 +31,8 @@ export const LIMITS = Object.freeze({
 /** pushBranch settings: [default, min, max] for the bundle size cap. */
 export const PUSH_MAX_BYTES = [5 * 1024 * 1024, 1024, 64 * 1024 * 1024];
 export const DEFAULT_REMOTE_BASE = 'https://github.com/';
-const OVERSEER_KEYS = ['provider', 'model', 'runner_vendors', 'allow_free_model', 'max_diff_bytes', 'monthly_cap_micro', 'review_ttl_seconds', 'timeout_ms'];
-const OVERSEER_LIMITS = { max_diff_bytes: [200000, 1, 2_000_000], monthly_cap_micro: [5_000_000, 0, 1_000_000_000_000], review_ttl_seconds: [3600, 1, 86400], timeout_ms: [60000, 1000, 300000] };
+const OVERSEER_KEYS = ['provider', 'model', 'runner_vendors', 'allow_free_model', 'max_reviews_per_run', 'max_diff_bytes', 'monthly_cap_micro', 'review_ttl_seconds', 'timeout_ms'];
+const OVERSEER_LIMITS = { max_diff_bytes: [200000, 1, 2_000_000], monthly_cap_micro: [5_000_000, 0, 1_000_000_000_000], review_ttl_seconds: [3600, 1, 86400], max_reviews_per_run: [3, 1, 10], timeout_ms: [60000, 1000, 300000] };
 const GITHUB_KEYS = ['remote_base', 'push_max_bytes', 'merge_mode', 'api_base', 'required_checks', 'checks_app_id', 'live_repos', 'max_merges_per_day'];
 export const MAX_MERGES_PER_DAY = [3, 1, 20];
 const LIVE_REPO = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
