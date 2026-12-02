@@ -50,3 +50,4 @@ test/gateway-m1b3c.test.js
 test/gateway-m1b4.test.js
 test/gateway-m1b5.test.js
 test/gateway-m1b6.test.js
+test/gateway-m1b7.test.js
