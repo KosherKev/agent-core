@@ -1,5 +1,10 @@
 # LOG
 
+## Docs: builder playbook
+- What changed: added `docs/PLAYBOOK.md` with the exact text from the task spec (88 lines, one trailing newline); nothing else edited, `self-model.json` unchanged.
+- Checks run and their output: `git diff --name-only` against the base lists `docs/PLAYBOOK.md` and `LOG.md`. The file has 88 lines. The sha256 of the file equals the sha256 of the text between the BEGIN FILE and END FILE lines (both 735fa09db3b5265d8487766e2ecafab49943fabdb186c1cfaa239a4c9f7cd0dd). Count of U+2014 in the file: 0; count of U+2013: 0. Leak greps on the file (nine strings from the spec): 0 matches each. Suite on Node 22.23.5: unit tests 1033, pass 1033, fail 0; acceptance 43, pass 43, fail 0. Node 24.22.3: unit 1033, pass 1033, fail 0; acceptance 43, pass 43, fail 0. Counts equal those before the change. `check:self-model` is up to date.
+- Not done / surprises: none. The playbook is not linked from anywhere, as specified.
+
 ## Docs: gateway proof status update (M1b-8, decision 6)
 - What changed:
   1. Subsection heading renamed to `(M1b-4 to M1b-8)`; no other existing Part A to C text reworded.
