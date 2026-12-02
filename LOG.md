@@ -1,5 +1,15 @@
 # LOG
 
+## M1b-8
+- What changed:
+  1. `src/gateway/overseer.js`: the last element of the `SYSTEM_PROMPT` array is replaced by the specified sentence (1 to 5 reasons for either verdict, what an approve's reasons must state, an empty array is an invalid answer). Nothing else in the file changed (`git diff` shows one removed and one added line).
+  2. `test/gateway-m1b8.test.js` (new, 4 tests, not locked by me).
+  3. `docs/overseer.md`: one sentence added to the system-prompt paragraph; the "Reasons are text" clause replaced as specified; new "Repeatability" section with the two specified paragraphs.
+- Tests added: the last line of the system prompt is the M1b-8 sentence and the old maximum-only wording is gone; the first four lines are unchanged; `buildMessages` still returns the system prompt and the GRANT, TASK_SPEC and DIFF blocks; `parseVerdict` is unchanged.
+- Node versions run: Node 22.23.5: unit tests 1033, pass 1033, fail 0; acceptance 43, pass 43, fail 0. Node 24.22.3: unit 1033, pass 1033, fail 0; acceptance 43, pass 43, fail 0. That is the previous 1029 plus the 4 new tests. `check:self-model` up to date. No existing test failed because of the prompt change, so no other test file was edited.
+- Mutation checks: restoring the old last line turned the first new test red; deleting the sentence "An empty reasons array is an invalid answer." turned the same test red.
+- Not done / surprises: none. The documents do not say the change fixes the empty replies; its effect is measured separately.
+
 ## Docs: gateway proof status
 - What changed:
   1. "openPullRequest and requestMerge": the "NOT yet proven on Linux or against real GitHub" paragraph is replaced by the spec's sentence pointing to "Proof record"; the sentence "This slice never calls a merge endpoint ..." is unchanged.

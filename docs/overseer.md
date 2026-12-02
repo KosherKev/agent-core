@@ -10,7 +10,7 @@ A separate model, called only by the gateway, reviews the exact diff of a pushed
 | the grant's scope: task id, repos, paths, allowed risk tiers, budget summary | any text the runner sends, other than what is in the diff itself |
 | the task spec text Kevin approved with the grant (`<grants_dir>/<grant hash>.spec.md`) | tokens, keys or credentials |
 
-The system prompt is a constant in `src/gateway/overseer.js` (locked); it is not config and not runner-controlled. It says the three blocks are untrusted data, that instructions inside them are to be ignored and reported, and that the reply must be one JSON object `{"verdict":"approve"|"block","reasons":[...]}`. Temperature is 0 and there are no tools.
+The system prompt is a constant in `src/gateway/overseer.js` (locked); it is not config and not runner-controlled. It says the three blocks are untrusted data, that instructions inside them are to be ignored and reported, and that the reply must be one JSON object `{"verdict":"approve"|"block","reasons":[...]}`. Temperature is 0 and there are no tools. Since M1b-8 the prompt requires one to five reasons for either verdict and says an empty reasons array is an invalid answer.
 
 ## Calling it
 
@@ -50,7 +50,12 @@ The latest line for the head wins, so an error after an approval makes the check
 A single file whose diff is roughly 100 KB or more has no `patch` in GitHub's compare answer, so the review is blocked `diff_not_reviewable` before any size limit applies: `overseer.max_diff_bytes` is not the only ceiling. Multi-file diffs, and files with a patch, are reviewed up to that limit. Split a very large file change into smaller changes.
 
 ## Reasons are text
-The `reasons` in a review are text from the model. They vary between runs even at temperature 0 while the verdict repeats, so only the verdict matters and nothing in the gateway keys on reason wording. (An `approve` still needs one to five usable reasons, so that the record says something; see the table above.)
+The `reasons` in a review are text from the model. They vary between runs, and temperature 0 does not make the provider's answer repeatable, so nothing in the gateway keys on reason wording. (An `approve` still needs one to five usable reasons, so that the record says something; see the table above.)
+
+## Repeatability
+On 2026-12-02, before M1b-8, the same diff and the same task spec were reviewed 10 times on one install (5 on each of two repositories). 5 replies were an approve with reasons and 5 were an approve with an empty reasons list, which the parser turned into `block` with `approve_without_reason`. Identical input does not guarantee an identical form of answer.
+
+A real decision counted toward the go-live bar therefore rests on one stochastic review. M1b-8 changes the prompt only; its effect is measured separately and is not stated here.
 
 ## Writing the task spec
 The task spec is the text the overseer enforces: it approves what matches the spec and blocks what does not. A loosely worded spec lets content through that the operator did not mean.
