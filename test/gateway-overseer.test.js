@@ -304,7 +304,7 @@ test('config: overseer needs provider and model together, a listed provider, and
   assert.equal(validateConfig(base, home).config.overseer.provider, null);
   const RV = { runner_vendors: ['anthropic'] };
   const ok = v({ provider: 'mockprov', model: 'm', ...RV }); assert.equal(ok.valid, true, ok.errors?.join());
-  assert.deepEqual({ ...ok.config.overseer, runner_vendors: [...ok.config.overseer.runner_vendors] }, { provider: 'mockprov', model: 'm', runner_vendors: ['anthropic'], allow_free_model: false, vendor: 'mockprov', max_diff_bytes: 200000, monthly_cap_micro: 5_000_000, review_ttl_seconds: 3600, timeout_ms: 60000 });
+  assert.deepEqual({ ...ok.config.overseer, runner_vendors: [...ok.config.overseer.runner_vendors] }, { provider: 'mockprov', model: 'm', runner_vendors: ['anthropic'], allow_free_model: false, vendor: 'mockprov', max_reviews_per_run: 3, max_diff_bytes: 200000, monthly_cap_micro: 5_000_000, review_ttl_seconds: 3600, timeout_ms: 60000 });
   for (const bad of [{ provider: 'mockprov', ...RV }, { model: 'm', ...RV }, { provider: 'nope', model: 'm', ...RV }, { provider: 'mockprov', model: 'a b', ...RV }, { provider: 'mockprov', model: 'm', extra: 1, ...RV }, { provider: 'mockprov', model: 'm', monthly_cap_micro: -1, ...RV }, { provider: 'mockprov', model: 'm', review_ttl_seconds: 0, ...RV }, { provider: 'mockprov', model: 'm', timeout_ms: 5, ...RV }, 'x']) assert.equal(v(bad).valid, false, JSON.stringify(bad));
 });
 

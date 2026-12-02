@@ -14,7 +14,7 @@ import { createGithubClient } from './github.js';
 import { gatherFacts, evaluate, latestPush, recordMerge, buildPrBody, prTitle, liveMerge } from './merge.js';
 import { readHold } from './mergelog.js';
 import { loadRiskTable } from './risk.js';
-import { buildMessages, parseVerdict, diffText, runnerProviders, recordReview, readReviews, overseerCheck, readGrantSpec, createOverseerSpend, worstCase, sha256, MAX_TOKENS } from './overseer.js';
+import { buildMessages, parseVerdict, diffText, runnerProviders, recordReview, readReviews, readClears, clearedFrom, overseerCheck, readGrantSpec, createOverseerSpend, worstCase, sha256, MAX_TOKENS } from './overseer.js';
 
 
 export const GATEWAY_VERSION = 'm1a.1';
@@ -344,6 +344,9 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       const price = priceFor(priceTable, key);
       if (price === null || price === undefined) throw new RequestError('no_price', 'no trusted price for the overseer model; refusing');
       if (!credentials.get(ov.provider)) throw new RequestError('credential', 'no credential for the overseer provider; refusing');
+      // the review cap: reviews recorded since the last human clear; nothing is recorded and no model is called past it
+      const sinceClear = readReviews(config.runs_dir, p.run_id).length - clearedFrom(readClears(config.runs_dir, p.run_id));
+      if (sinceClear >= ov.max_reviews_per_run) throw new RequestError('review_cap', 'the review limit for this run is reached; a human must clear it (agent review:clear); refusing');
       r.merging = true; r.reviewing = true; r.inflight += 1;
       const ghFail = (e) => new RequestError('github_error', `GitHub request failed: ${typeof e?.kind === 'string' ? e.kind : 'error'}`);
       try {
@@ -422,7 +425,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
           const run0 = { open: true, grant_revoked: !grantStillApproved(r), grant_expired: !(Date.parse(r.grant.expires_at) > now()) || monoExpired(r), budget_ok: b.settled_micro + b.reserved_micro <= b.budget_micro && b.tool_calls <= b.max_tool_calls };
           const repoOk = rec && r.grant.scope?.repos?.includes(rec.repo) && rec.branch === `task/${r.grant.task_id}`;
           const facts = evalMode === 'dry_run' && repoOk && !run0.grant_revoked && !run0.grant_expired ? await gatherFacts({ gh, rec }) : null;
-          const ov = overseerCheck({ spec: readGrantSpec({ grantsDir: config.grants_dir, grant: r.grant, ...(specDeps ?? {}) }), rec: repoOk ? rec : null, reviews: readReviews(config.runs_dir, p.run_id), now: now(), ttlSeconds: config.overseer.review_ttl_seconds });
+          const ov = overseerCheck({ spec: readGrantSpec({ grantsDir: config.grants_dir, grant: r.grant, ...(specDeps ?? {}) }), rec: repoOk ? rec : null, reviews: readReviews(config.runs_dir, p.run_id), clears: readClears(config.runs_dir, p.run_id), now: now(), ttlSeconds: config.overseer.review_ttl_seconds });
           const d = evaluate({ mode: evalMode, modeLabel: mode === 'live' || cfgMode !== 'live' ? mode : (!rec0 ? 'dry_run (live configured, no push record)' : hold ? 'dry_run (live configured, merge hold)' : 'dry_run (live configured, repo not listed)'), run: run0, rec: repoOk ? rec : null, facts, cfg: config.github, riskTable: risk, grant: r.grant, overseer: ov });
           return { rec, run0, repoOk, facts, d };
         };

@@ -57,6 +57,14 @@ On 2026-12-02, before M1b-8, the same diff and the same task spec were reviewed 
 
 A real decision counted toward the go-live bar therefore rests on one stochastic review. M1b-8 changes the prompt only; its effect is measured separately and is not stated here.
 
+## Blocks are sticky
+- Any recorded block, on any head of the run and including blocks recorded without a model call, makes the overseer check fail with `blocked_earlier` until a human runs `agent review:clear <run_id> --note <text>` (gateway user only). When the last review of the current head is itself a block, the detail stays `blocked`.
+- A review that failed to run (one with an `error`) is not a block.
+- The cap `overseer.max_reviews_per_run` (integer 1 to 10, default 3) counts the review lines of a run since the last clear. Past it `requestReview` refuses with `review_cap`, records nothing and calls no model.
+- The reason (replay 7): the same diff, the same task spec and the same model gave a block on the first review and an approve on the second. Before this rule only the last review of the head counted, so a runner could ask again until it got an approve.
+- A runner can still push a new commit, but it cannot erase an earlier block: the socket has no clear operation. The clear is a line appended to `<run_id>.review-clears.jsonl` (0600); no review line is ever edited or deleted.
+- Friction accepted: a false block needs a human clear.
+
 ## Writing the task spec
 The task spec is the text the overseer enforces: it approves what matches the spec and blocks what does not. A loosely worded spec lets content through that the operator did not mean.
 - Say what the change is and where, not only a file name.
@@ -74,7 +82,7 @@ The call is reserved before it is made (worst case: every input byte as a token 
 ## Config (`config.json`, `config_version` stays 1)
 
 ```
-"overseer": { "provider": "<a key of providers>", "model": "<model id>", "runner_vendors": ["anthropic"], "allow_free_model": false,
+"overseer": { "provider": "<a key of providers>", "model": "<model id>", "runner_vendors": ["anthropic"], "allow_free_model": false, "max_reviews_per_run": 3,
               "max_diff_bytes": 200000, "monthly_cap_micro": 5000000, "review_ttl_seconds": 3600, "timeout_ms": 60000 }
 ```
 

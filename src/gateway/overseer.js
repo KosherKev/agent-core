@@ -97,6 +97,26 @@ export function readReviews(runsDir, runId) {
   return out;
 }
 
+/** Highest `reviews_seen` among the clear lines (0 when none): review lines before that position no longer count. */
+export const clearedFrom = (clears) => (Array.isArray(clears) ? clears : []).reduce((m, c) => (Number.isSafeInteger(c?.reviews_seen) && c.reviews_seen > m ? c.reviews_seen : m), 0);
+
+/** Append one clear line to <runs_dir>/<run_id>.review-clears.jsonl (0600, flushed). Throws on any failure. */
+export function recordClear(runsDir, runId, rec) {
+  const file = fileOf(runsDir, runId, 'review-clears.jsonl');
+  const existed = existsSync(file);
+  appendFileSync(file, `${JSON.stringify(rec)}\n`, { mode: 0o600, flag: 'a' });
+  if (!existed) chmodSync(file, 0o600);
+  flush(file);
+}
+
+/** Every well-formed clear line of a run, oldest first. A missing or unreadable file gives [] (no clears: blocks count). Lines whose reviews_seen is not a non-negative integer are skipped. */
+export function readClears(runsDir, runId) {
+  let text; try { text = readFileSync(fileOf(runsDir, runId, 'review-clears.jsonl'), 'utf8'); } catch { return []; }
+  const out = [];
+  for (const l of text.split('\n').filter(Boolean)) { try { const j = JSON.parse(l); if (j && typeof j === 'object' && Number.isSafeInteger(j.reviews_seen) && j.reviews_seen >= 0) out.push(j); } catch { /* skipped */ } }
+  return out;
+}
+
 /**
  * The task spec Kevin approved with this run's grant: `<grants_dir>/<grant hash>.spec.md`. The path comes only from the run's stored grant.
  * Returns { ok:true, text, sha256, bytes } or { ok:false, code:'no_task_spec' | 'task_spec_unsafe' }. Never throws; nothing from the file is logged.
@@ -131,10 +151,16 @@ export function readGrantSpec({ grantsDir, grant, stat = lstatSync, getuid = () 
 export const FUTURE_TOLERANCE_MS = 5000;
 
 /** The `overseer` check of requestMerge: ok only for an unexpired approval of exactly this head sha made against the spec as it stands now. `spec` is readGrantSpec's result. */
-export function overseerCheck({ rec, reviews, now, ttlSeconds, spec }) {
+export function overseerCheck({ rec, reviews, now, ttlSeconds, spec, clears = [] }) {
   if (!rec) return { ok: false, detail: 'not_reviewed' };
+  // a block stays for the whole run (any head) until a human clears it: only review lines at or after the highest `reviews_seen` of the clears count
+  const from = clearedFrom(clears);
+  const isBlock = (x) => x.verdict === 'block' && (x.error === undefined || x.error === null);
+  const counting = reviews.filter((x, i) => i >= from && isBlock(x));
   const mine = reviews.filter((x) => x.head_sha === rec.head_sha);
   const last = mine[mine.length - 1];
+  if (last && reviews.lastIndexOf(last) >= from && isBlock(last)) return { ok: false, detail: 'blocked' };
+  if (counting.length > 0) return { ok: false, detail: 'blocked_earlier' };
   if (!last) return { ok: false, detail: 'not_reviewed' };
   if (last.error !== undefined && last.error !== null) return { ok: false, detail: 'unavailable' };
   if (last.verdict !== 'approve') return { ok: false, detail: last.verdict === 'block' ? 'blocked' : 'unavailable' };

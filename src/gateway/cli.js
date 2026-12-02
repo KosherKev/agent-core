@@ -11,6 +11,7 @@ import { createRunStore } from './runs.js';
 import { loadCredentials } from './credentials.js';
 import { createGatewayApi, NOT_IMPLEMENTED } from './api.js';
 import { liveStartProblems } from './merge.js';
+import { reviewClearCommand } from './reviewcli.js';
 import { mergeHoldCommand, mergeReleaseCommand, mergeResolveCommand } from './mergecli.js';
 import { readHold, scanMerges, countForDay, dayKey } from './mergelog.js';
 import { createGatewayServer } from './server.js';
@@ -45,6 +46,7 @@ export const USAGE = `usage: agent <command>
   merge:hold [reason]            (gateway user only) stop all live merging now (creates merge.hold; live requestMerge calls are then refused with merge_hold)
   merge:release [--force]        (gateway user only) remove merge.hold; refuses while a merge with an unknown outcome is unresolved
   merge:resolve <run_id> (--merged --sha <40 hex> [--unverified] | --not-merged) --note <text>   (gateway user only) record what happened to a merge whose outcome was unknown
+  review:clear <run_id> --note <text>   (gateway user only) clear the overseer blocks recorded so far on a run (a block stays until a human clears it); never edits a review line
   run, upgrade   not implemented in M1a (run is gated by doctor)`;
 
 /** True when `dir` does not exist or is not a directory (a symbolic link counts as not a directory). Other errors are not "missing". */
@@ -152,6 +154,7 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
       case 'merge:report': return await mergeReportCommand(argv.slice(1), { home, io, deps });
       case 'merge:hold': return await mergeHoldCommand(argv.slice(1), { home, io, deps });
       case 'merge:release': return await mergeReleaseCommand(argv.slice(1), { home, io, deps });
+      case 'review:clear': return await reviewClearCommand(argv.slice(1), { home, io, deps });
       case 'merge:resolve': return await mergeResolveCommand(argv.slice(1), { home, io, deps });
       case 'grant': return await grantCommand(argv.slice(1), { home, io, deps });
       case 'run': {
