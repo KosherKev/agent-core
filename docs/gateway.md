@@ -329,3 +329,4 @@ It cannot prove: anything about a user other than the one running it; that no ot
 
 ## What it does not do yet
 No revert, no branch deletion, no squash or rebase, no GitHub merge queue or asynchronous merge API, no forks or private repos (see "Live merge"), no payments merge, no network transport or mTLS, no packaging (systemd, docker, installer), no paid models, no SQLite store, no native peer-credential reader. It creates no OS users and changes no system permissions (it only creates `socket_dir` if missing).
+<!-- gateway proof replay: test line, not merged -->
