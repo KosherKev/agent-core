@@ -1,5 +1,18 @@
 # LOG
 
+## M1b-7
+- What changed:
+  1. `parseVerdict`: an `approve` is valid only with `reasons` an array of 1 to 5 strings, each non-blank after trimming and at most 200 characters; anything else is `block` with the single reason `approve_without_reason`, returned as the same frozen shape with the same `unparseable` flag as `unparseable`, so everything downstream (record, no retry, `blocked` overseer check) is unchanged. `block` verdicts keep the lenient reasons handling. The system prompt is not touched.
+  2. `up_to_date`: base equal to the tip with `mergeable_state` `blocked` stays `ok:false`; the detail is now `current with main; GitHub reports blocked by rules (usually the required checks: see checks)`. Other states and details unchanged.
+  3. `run` detail names the effective mode: `live` only for a live call; `dry_run (live configured, repo not listed)` for an unlisted repo; `dry_run` and `off` unchanged. `mode` and `config_mode` in the decision line are unchanged.
+  4. Docs: docs/overseer.md ("Writing the task spec", "Reviewability", "Reasons are text", and the `approve_without_reason` row in the fail-closed table); docs/gateway.md (`up_to_date` blocked detail, `run` detail wording, `mode` versus `config_mode`).
+- Tests added: `test/gateway-m1b7.test.js` (7 tests, not locked).
+- Locked test edits: `test/gateway-overseer.test.js` (the parseVerdict reasons test: empty, six, oversized and non-string reasons on an approve now give `approve_without_reason`); `test/gateway-merge.test.js` and `test/gateway-m1b3b.test.js` (the old `blocked_by_rules` detail).
+- Node versions run: Node 22.23.5: tests 1029, pass 1029, fail 0; Node 24.22.3: tests 1029, pass 1029, fail 0; gateway-m1b7 repeated 50 times on each, 0 failures. `check:self-model` up to date.
+- Mutation checks (each turned a test in gateway-m1b7 red): accept an empty approve (parse test and the integration test); accept an oversized-reasons approve (the same two); restore `blocked_by_rules` (the up_to_date blocked test); run detail always the configured mode (the run-mode test).
+- Decisions taken where the spec was silent: the run detail for a live home is also `dry_run (live configured, merge hold)` when a hold exists and `dry_run (live configured, no push record)` when there is no push record, since "repo not listed" would be false there (a held call is then refused `merge_hold` after its decision line is logged); a block verdict with malformed reasons is not flagged `unparseable`; docs wording of the old `blocked_by_rules` was replaced, a grep of docs, README and src finds none left.
+- Not done / surprises: the review line for the new outcome records `reasons:["approve_without_reason"]` (the `unparseable` flag is not stored in review lines, as before). Node 20 not run.
+
 ## Docs: README and architecture
 - What changed:
   1. `README.md`: new opening paragraph (what the repo holds and does not hold); seam 7 description; layout block (added `src/gateway/`, `src/grant/`, `src/ledger/`, `bin/agent`, `config/`, `docs/` files, `docs/proposals/`, `LOG.md`, and the locked marks); "Gateway (M1a)" replaced by "Gateway" covering model calls, approved grants, pushBranch, openPullRequest and requestMerge, requestReview, live merge (off by default, per listed repo) and the commands, pointing to docs/gateway.md, docs/overseer.md and docs/merge-runbook.md. Tenets, R1 to R4, "OpenRouter builder adapter", "Locked-path guard", "Use" and "Adding a contract version" unchanged.

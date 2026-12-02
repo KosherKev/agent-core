@@ -70,7 +70,7 @@ test('revocation: a missing grants_dir, a symlink in its place, and an approval 
 for (const [state, okExpected, detail] of [
   ['clean', true, 'clean'], ['has_hooks', true, 'has_hooks'], ['unstable', true, 'unstable'],
   ['behind', false, 'behind main'], ['dirty', false, 'conflicts'], ['unknown', false, 'retry'], [null, false, 'retry'],
-  ['blocked', false, 'blocked_by_rules'], ['draft', false, 'unrecognized_state'], ['something_new', false, 'unrecognized_state'],
+  ['blocked', false, 'current with main; GitHub reports blocked by rules (usually the required checks: see checks)'], ['draft', false, 'unrecognized_state'], ['something_new', false, 'unrecognized_state'],
 ]) test(`up_to_date for mergeable_state ${state}`, async () => {
   const w = goodWorld(); w.pr.mergeable_state = state;
   const s = await mergeScenario({ world: w });

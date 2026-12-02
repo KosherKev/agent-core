@@ -423,7 +423,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
           const repoOk = rec && r.grant.scope?.repos?.includes(rec.repo) && rec.branch === `task/${r.grant.task_id}`;
           const facts = evalMode === 'dry_run' && repoOk && !run0.grant_revoked && !run0.grant_expired ? await gatherFacts({ gh, rec }) : null;
           const ov = overseerCheck({ spec: readGrantSpec({ grantsDir: config.grants_dir, grant: r.grant, ...(specDeps ?? {}) }), rec: repoOk ? rec : null, reviews: readReviews(config.runs_dir, p.run_id), now: now(), ttlSeconds: config.overseer.review_ttl_seconds });
-          const d = evaluate({ mode: evalMode, modeLabel: cfgMode, run: run0, rec: repoOk ? rec : null, facts, cfg: config.github, riskTable: risk, grant: r.grant, overseer: ov });
+          const d = evaluate({ mode: evalMode, modeLabel: mode === 'live' || cfgMode !== 'live' ? mode : (!rec0 ? 'dry_run (live configured, no push record)' : hold ? 'dry_run (live configured, merge hold)' : 'dry_run (live configured, repo not listed)'), run: run0, rec: repoOk ? rec : null, facts, cfg: config.github, riskTable: risk, grant: r.grant, overseer: ov });
           return { rec, run0, repoOk, facts, d };
         };
         const first = await decide();

@@ -31,6 +31,7 @@ A review is only meaningful for one head sha. It is recorded against the pushed 
 | the spec file is a symlink, not owned by the gateway uid, group- or world-writable, empty, over 20000 bytes, not UTF-8 or holds a NUL | `block` `task_spec_unsafe`, no model call, nothing from the file logged |
 | the spec file changed, became unsafe or was deleted after the review | `requestMerge` overseer check not ok, detail `spec_changed` |
 | reply is not exactly one JSON object with `verdict` approve or block (prose, fence, bad JSON, truncated, empty, refusal, extra key, wrong verdict, approve with non-array reasons) | `block` `unparseable` |
+| an `approve` whose `reasons` is not an array of 1 to 5 strings, each non-blank and at most 200 characters (none, empty, 6 or more, a blank, a non-string, or one over 200 characters) (M1b-7) | `block` `approve_without_reason`, handled exactly like `unparseable` (recorded, no retry, no merge). A `block` keeps the lenient reasons handling |
 | reasons not an array of at most 5 strings of at most 200 characters | reasons discarded (a block stays a block) |
 | provider unreachable, timeout, 4xx or 5xx | error line, no verdict, `overseer_unavailable`; never retried |
 | HTTP 429 | error line, `overseer_rate_limited` |
@@ -44,6 +45,22 @@ A review is only meaningful for one head sha. It is recorded against the pushed 
 | `requestMerge`, latest review for the pushed head | `not_reviewed`, `blocked`, `expired`, `unavailable`, or ok `approved`. Only ok lets `eligible` be true |
 
 The latest line for the head wins, so an error after an approval makes the check `unavailable`.
+
+## Reviewability
+A single file whose diff is roughly 100 KB or more has no `patch` in GitHub's compare answer, so the review is blocked `diff_not_reviewable` before any size limit applies: `overseer.max_diff_bytes` is not the only ceiling. Multi-file diffs, and files with a patch, are reviewed up to that limit. Split a very large file change into smaller changes.
+
+## Reasons are text
+The `reasons` in a review are text from the model. They vary between runs even at temperature 0 while the verdict repeats, so only the verdict matters and nothing in the gateway keys on reason wording. (An `approve` still needs one to five usable reasons, so that the record says something; see the table above.)
+
+## Writing the task spec
+The task spec is the text the overseer enforces: it approves what matches the spec and blocks what does not. A loosely worded spec lets content through that the operator did not mean.
+- Say what the change is and where, not only a file name.
+- Say what must not change (other files, existing behaviour, names, formats).
+- Keep it short; one screen is plenty.
+
+Good: "Add a section `## Retry` to `docs/runbook.md` that lists the three retry steps below. Change no other file and no other section. Do not edit code or config." followed by the three steps.
+
+Loose: "Update `docs/runbook.md`." An overseer may approve any content in that file, including content the operator never intended, because the spec names a file and no change.
 
 ## Spend
 

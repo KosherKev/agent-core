@@ -45,6 +45,8 @@ export function buildMessages({ delimiter, diff, grant, taskSpec }) {
 
 const BLOCK_UNPARSEABLE = Object.freeze({ verdict: 'block', reasons: ['unparseable'], unparseable: true });
 
+const BLOCK_NO_REASON = Object.freeze({ verdict: 'block', reasons: ['approve_without_reason'], unparseable: true }); // handled exactly like unparseable downstream
+
 /** Strict parse of the whole reply. Anything other than the exact shape is `block` with reason `unparseable`. */
 export function parseVerdict(text) {
   if (typeof text !== 'string' || !text.trim()) return BLOCK_UNPARSEABLE;
@@ -56,6 +58,8 @@ export function parseVerdict(text) {
   const r = j.reasons;
   if (r !== undefined && !Array.isArray(r) && j.verdict === 'approve') return BLOCK_UNPARSEABLE; // an approval with a malformed reasons field is not trusted
   const okReasons = Array.isArray(r) && r.length <= MAX_REASONS && r.every((x) => typeof x === 'string' && x.length <= MAX_REASON_CHARS);
+  // an approval needs 1 to 5 usable reasons (non-blank, at most 200 characters each); a block keeps the lenient handling
+  if (j.verdict === 'approve' && !(okReasons && r.length >= 1 && r.every((x) => x.trim().length > 0))) return BLOCK_NO_REASON;
   return { verdict: j.verdict, reasons: okReasons ? [...r] : [] };
 }
 

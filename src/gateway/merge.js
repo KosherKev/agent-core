@@ -164,7 +164,7 @@ export function evaluate({ mode, modeLabel = mode, run, rec, facts, cfg, riskTab
       else if (m === 'unknown' || m === null || m === undefined) detail = 'retry';
       else if (m === 'behind') detail = 'behind main';
       else if (m === 'dirty') detail = 'conflicts';
-      else if (m === 'blocked') detail = 'blocked_by_rules';
+      else if (m === 'blocked') detail = 'current with main; GitHub reports blocked by rules (usually the required checks: see checks)';
       else detail = 'unrecognized_state';
     }
     checks.push(res('up_to_date', ok, detail));
