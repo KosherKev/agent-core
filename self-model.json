@@ -140,6 +140,10 @@
       "path": "src/gateway/push.js"
     },
     {
+      "name": "gateway/reviewcli",
+      "path": "src/gateway/reviewcli.js"
+    },
+    {
       "name": "gateway/risk",
       "path": "src/gateway/risk.js"
     },
