@@ -1,6 +1,6 @@
 # agent-core
 
-M0 of the personal agent backbone: the versioned contracts (seams) that let the system extend itself safely. This repo holds schemas, validators, fixtures, tests and ADRs only. There is no runtime, gateway, overseer or orchestrator code here.
+The personal agent backbone: the versioned contracts (seams) that let the system extend itself safely, and the pieces that enforce them. This repo holds the contracts (JSON Schemas, validators, fixtures, ADRs), the run journal, the grant engine and ledger, the gateway (a separate-identity process that holds credentials, proxies model calls, pushes branches, opens pull requests and evaluates merges), the overseer client the gateway uses to review a change, an OpenRouter builder adapter, and the locked acceptance suite. It does not contain the orchestrator that plans and starts tasks, and there is no unattended agent loop here: `agent run` and `agent upgrade` print "not implemented".
 
 Tenets: modular (parts swap behind contracts), correctable (every change reversible), improvable (the agent upgrades itself through the same gates).
 
@@ -19,7 +19,7 @@ Tenets: modular (parts swap behind contracts), correctable (every change reversi
 
 Also a contract, added after the seven seams were fixed: **Task spec** (`task-spec`, ADR-0006): goal, repo identity (`host/owner/name`), optional branch, and a grant (embedded or by reference). `repo` is strict (no `..`, no `.git` suffix, ASCII only); `src/task-spec.js` adds the `grant_ref` vs `grant.task_id` cross-check. Grant `scope.paths` entries are literal prefixes, not globs (ADR-0004).
 6. **Locked acceptance suite** (`acceptance/`): runnable by the builder, not editable by it. Protected by `.github/CODEOWNERS` and the `protect-locked-paths` workflow (R4); see "Locked-path guard" below.
-7. **Overseer/gate boundary** (rules R2 and R4): the line between the builder and whoever answers gates. This repo defines only what crosses it (the contracts above); the overseer itself lives elsewhere and is out of scope.
+7. **Overseer/gate boundary** (rules R2 and R4): the line between the builder and whoever answers gates. This repo defines what crosses it (the contracts above) and holds the overseer client that answers the merge gate (`src/gateway/overseer.js`): only the gateway calls it, its system prompt is a constant in locked code, and the builder cannot call it, configure it or change it (R2, R4). See `docs/overseer.md`.
 
 Seams 1-5 are contracts with schemas. Seams 6 and 7 are enforcement boundaries.
 
@@ -27,15 +27,25 @@ Seams 1-5 are contracts with schemas. Seams 6 and 7 are enforcement boundaries.
 ```
 schemas/v1/       versioned JSON Schemas (draft 2020-12)
 schemas/v2/       capability contract v2 (ADR-0007): manifest, grant, trust registry, scope vocabulary; pure checks in src/capability-v2.js
-src/              validators, journal API, self-model generator
+src/              validators, journal API, self-model generator, builder adapter and its helpers (src/builder-*.js), task spec and capability checks
+src/gateway/      the gateway: server, config, API, doctor, GitHub client, push, merge decision and live merge, overseer client, CLI (LOCKED)
+src/grant/        the grant meter: budget, tool calls, expiry, prices (LOCKED)
+src/ledger/       hash-chained ledger and its report (LOCKED)
+bin/agent         the `agent` command (LOCKED)
+config/           prices.json, risk-tiers.json, capability-scopes.json, trust-registry.json (LOCKED)
 fixtures/<name>/  valid/ and invalid/ examples per schema
 test/             unit tests
 acceptance/       LOCKED acceptance suite
+docs/             architecture.md, gateway.md, overseer.md, merge-runbook.md, DEPLOY-egress.md, ci-smoke.md
 docs/adr/         ADRs; every contract is covered by at least one ADR (an ADR may cover several)
-.github/          CODEOWNERS, locked-paths list, guard workflow and tests workflow (LOCKED)
-scripts/          build-self-model.js
+docs/proposals/   proposed capability scope and trust registry files
+.github/          CODEOWNERS, locked-paths list, guard scripts, guard workflow and tests workflow (LOCKED)
+scripts/          build-self-model.js, builder-smoke.js (LOCKED)
+LOG.md            one entry per task: what changed, what was checked, what was left open
 self-model.json   generated; do not hand-edit
 ```
+
+`docs/architecture.md` explains how the parts fit together end to end.
 
 ## Use
 ```
@@ -58,8 +68,17 @@ Add `schemas/v2/` alongside `v1/`; never change a published version in a breakin
 - A PR that changes the guard itself is judged by the old guard (base) and so fails like any other locked-path change; Code Owner review is the real control.
 - Until `main` exists with the guard on it, the check has no base to run from.
 
-## Gateway (M1a)
-`src/gateway/` and `bin/agent`: a Unix-socket gateway that holds the ledger, grant engine and provider credentials, proxies model calls (free models only) and ships `agent doctor`. Access is enforced by file permissions (the socket is group-owned by the runner group; AGENT_HOME is 0700 and unreachable to the runner), and `agent doctor`, run as the runner user, proves it with real probes. `modelCall` needs a `request_id` and is idempotent per run. When the config is unreadable, `agent doctor` needs `--gateway-user <name>` (the human-supplied trust anchor); `--only` runs are marked PARTIAL. See `docs/gateway.md` for setup commands and the by-hand proof.
+## Gateway
+`src/gateway/` and `bin/agent`: a Unix-socket gateway, run under its own OS user, that holds the ledger, the grant engine and the provider and GitHub credentials. The runner reaches it only through the socket. Access is enforced by file permissions (the socket is group-owned by the runner group; the gateway's home is 0700 and unreachable to the runner), and `agent doctor`, run as the runner user, proves it with real probes. `docs/gateway.md` has the setup commands and the by-hand proof.
+- **Model calls.** `modelCall` proxies a provider call inside the gateway, charged to the run's grant; it needs a `request_id` and is idempotent per run. Provider keys never reach the runner.
+- **Approved grants.** A run opens only under a grant the gateway user approved by hand (`agent grant approve`); a changed grant is a different hash and is refused. Revoking a grant also refuses the calls of an open run.
+- **pushBranch.** The runner hands over a git bundle; the gateway checks it against the grant and pushes `task/<task_id>` with a token only it holds.
+- **openPullRequest and requestMerge.** The gateway opens the pull request and evaluates seven checks from facts it fetches from GitHub itself (run, pr, up_to_date, checks, locked_paths, risk_tier, overseer). Payments and high-risk paths never qualify.
+- **requestReview.** A separate model, called only by the gateway, reviews the exact diff of the pushed head against the approved task spec and records approve or block (`docs/overseer.md`).
+- **Live merge.** Off by default. `github.merge_mode` is `off`, `dry_run` or `live`; `live` merges only for repos listed in `github.live_repos`, only after the full decision passes twice, with a recorded attempt before the call, a daily cap, a hold file and a record of unknown outcomes (`docs/merge-runbook.md`). The gateway never reverts a merge.
+- **Commands.** `agent init | doctor | status | ledger:report | gateway | grant approve|list|revoke | merge:report | merge:hold | merge:release | merge:resolve`. The gateway-user commands refuse any other uid. `agent doctor` needs `--gateway-user <name>` when the config is unreadable (the human-supplied trust anchor); `--only` runs are marked PARTIAL. The runner's network egress is a host firewall matter that agent-core does not check (`docs/DEPLOY-egress.md`).
+
+Detail: `docs/gateway.md`, `docs/overseer.md`, `docs/merge-runbook.md`.
 
 ## OpenRouter builder adapter
 `src/builder-*.js` lets the contract drive an OpenAI-compatible model (default `particle-ai/particle-1:free` via OpenRouter) as a BUILDER only (R2: `role` accepts only `builder`; `overseer` and unknown roles are rejected at config load).
