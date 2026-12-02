@@ -1,5 +1,18 @@
 # LOG
 
+## Docs: scrub host names
+- What changed:
+  1. `docs/gateway.md`: the proof-record line naming the host and the evidence file now says "the always-on Mac".
+  2. `docs/gateway.md`: the "Environment: host" line now reads "host: the always-on Mac (".
+  3. `docs/gateway.md`: the table header's macOS column names "the always-on Mac".
+  4. `docs/gateway.md`: the `b427b39` row says "the always-on Mac install still at 5d18296".
+  5. `LOG.md`: the two "Sensitive-string counts" bullets now read "unchanged for every string in the spec's list (counts only; the strings are not repeated here)."
+  6. `LOG.md`: the grep bullet of the README and architecture entry now says "grep for the sensitive strings of that spec's list in both documents", rest of the bullet unchanged.
+  7. `LOG.md`: three prose lines (the proof-status "Not done" line and two older lines) had the host name and the old machine name replaced with "the always-on Mac" and "the second Mac" as the spec lists, nothing else on those lines.
+  8. This entry.
+- Checks run and their output (counts only): `docs/gateway.md`: host-name matches 0, evidence-file matches 0, home-path matches 1, service-account-name matches 27, var-path matches 12 (the last three unchanged); `git diff --stat` for the file shows 4 changed lines. `LOG.md`: host-name matches 0 lines, old-machine-name matches 0 lines; the evidence-file name still matches 1 line and the home-path text 3 lines (two are the forbidden-path lines named in the spec; the third is the line described under "Not done / surprises"). Suite on Node 22.23.5: unit tests 1058, pass 1058, fail 0; acceptance 43, pass 43, fail 0. Node 24.22.3: unit 1058, pass 1058, fail 0; acceptance 43, pass 43, fail 0. Same as before the change.
+- Not done / surprises: the spec's done-when expects the evidence-file name 0 and the home-path text exactly 2 in `LOG.md`, but one more line (the proof-status "Not done" line of the earlier docs entry) also lists both, and item 7 lets me change only the host and machine names on that line. I made only the listed replacements, so that line still holds one evidence-file match and one home-path match. It needs an owner decision (a follow-up edit of that line). Item 7 also produces awkward wording on two lines ("this the second Mac"); left as the spec states.
+
 ## Docs: builder playbook
 - What changed: added `docs/PLAYBOOK.md` with the exact text from the task spec (88 lines, one trailing newline); nothing else edited, `self-model.json` unchanged.
 - Checks run and their output: `git diff --name-only` against the base lists `docs/PLAYBOOK.md` and `LOG.md`. The file has 88 lines. The sha256 of the file equals the sha256 of the text between the BEGIN FILE and END FILE lines (both 735fa09db3b5265d8487766e2ecafab49943fabdb186c1cfaa239a4c9f7cd0dd). Count of U+2014 in the file: 0; count of U+2013: 0. Leak greps on the file (nine strings from the spec): 0 matches each. Suite on Node 22.23.5: unit tests 1033, pass 1033, fail 0; acceptance 43, pass 43, fail 0. Node 24.22.3: unit 1033, pass 1033, fail 0; acceptance 43, pass 43, fail 0. Counts equal those before the change. `check:self-model` is up to date.
@@ -29,7 +42,7 @@
 - Checks run and their output:
   - `git diff --name-only`: `docs/gateway.md` (plus LOG.md with this entry). The only removed lines are the old heading, the old Part D heading, and the three Part D bullets that changed; the other Part D bullets are unchanged lines.
   - Go-live bar sentence `5 real dry-run decisions that agree check by check, 3 sandbox live merges, one revert drill`: 1 occurrence, unchanged.
-  - Sensitive-string counts, base then now: `servermac` 4 and 4, `agentgw` 27 and 27, `/Users/` 1 and 1, `/var/` 12 and 12, `agentproof` 1 and 1, `Mac mini` 0 and 0, `ghp_` 0 and 0, `xai-` 0 and 0, `Bearer ` 0 and 0 (nothing new; `xai/grok-4.3` is the model id as given in the spec).
+  - Sensitive-string counts, base then now: unchanged for every string in the spec's list (counts only; the strings are not repeated here).
   - Suite, Node 22.23.5: unit tests 1033, pass 1033, fail 0; acceptance 43, pass 43, fail 0. Node 24.22.3: unit 1033, pass 1033, fail 0; acceptance 43, pass 43, fail 0. Same as before the change.
 - Not done / surprises: none. The pre-existing host-name, user-name and path strings were not touched.
 
@@ -69,10 +82,10 @@
   - `git diff --name-only` before this entry: `docs/gateway.md` only (LOG.md is this entry).
   - `grep -n "NOT yet proven" docs/gateway.md`: matches only the M1b-1 note (line 57). The pushBranch note reads "Not yet proven on Linux" (different capitalisation) and is unchanged; the new heading is "Not yet proven (as of ...)".
   - "always `false` in this slice" and "(the evaluation mode: a held home": 0 occurrences. The go-live bar sentence: 1 occurrence.
-  - Sensitive-string counts, base then now: `servermac` 4 and 4, `agentgw` 27 and 27, `/Users/` 1 and 1, `/var/` 12 and 12, `agentproof` 1 and 1, `Mac mini` 0 and 0, `ghp_` 0 and 0, `xai-` 0 and 0, `Bearer ` 0 and 0 (nothing new; `xai/grok-4.3` is the model id as given in the spec).
+  - Sensitive-string counts, base then now: unchanged for every string in the spec's list (counts only; the strings are not repeated here).
   - Backticked repo paths in the changed lines (`src/gateway/github.js`, `src/gateway/merge.js`) exist; `KosherKev/agent-core`, `KosherKev/agent-sandbox` and `xai/grok-4.3` are names, not repo paths.
   - Suite, Node 22.23.5: unit tests 1029, pass 1029, fail 0; acceptance tests 43, pass 43, fail 0. Node 24.22.3: unit 1029, pass 1029, fail 0; acceptance 43, pass 43, fail 0. Same as before the change.
-- Not done / surprises: the spec expected the `NOT yet proven` grep to match the M1b-2 note too; that note is capitalised "Not yet proven" so only the M1b-1 note matches the exact-case grep. Both notes were left as they are. The existing "servermac", "agentgw", `/Users/`, `/var/` and "agentproof" strings elsewhere in the file pre-date this task and were not touched.
+- Not done / surprises: the spec expected the `NOT yet proven` grep to match the M1b-2 note too; that note is capitalised "Not yet proven" so only the M1b-1 note matches the exact-case grep. Both notes were left as they are. The existing "the always-on Mac", "agentgw", `/Users/`, `/var/` and "agentproof" strings elsewhere in the file pre-date this task and were not touched.
 
 ## M1b-7
 - What changed:
@@ -97,7 +110,7 @@
   - R1 to R4 and the Tenets line, diffed against the previous README: empty diff (`RULES-IDENTICAL`).
   - Backticked repo paths in README.md and docs/architecture.md checked against the tree: all exist except `.agent-builder.local.json` (an untracked local file the README has always described as optional), `host/owner/name` (a format, not a path) and `v1/` (shorthand inside "schemas/v1/ ... v2/" text). No missing path in docs/architecture.md.
   - Every `agent <command>` named (init, doctor, status, ledger:report, gateway, grant approve|list|revoke, merge:report, merge:hold, merge:release, merge:resolve, run, upgrade) appears in the usage text in `src/gateway/cli.js` (`bin/agent` calls it).
-  - grep for `servermac`, `agentgw`, `/Users/`, `/home/`, `/var/`, `ghp_`, `xai-`, `Bearer ` in both documents: no matches. grep README.md for "no runtime, gateway", "lives elsewhere", "out of scope": no matches.
+  - grep for the sensitive strings of that spec's list in both documents: no matches. grep README.md for "no runtime, gateway", "lives elsewhere", "out of scope": no matches.
 - Locked or other test edits: none.
 - Node versions and counts: Node 22.23.5 unit suite: tests 1022, pass 1022, fail 0; acceptance: tests 43, pass 43, fail 0. Node 24.22.3 unit suite: tests 1022, pass 1022, fail 0; acceptance: tests 43, pass 43, fail 0. `check:self-model` up to date.
 - Decisions taken where the spec was silent: the "single files around 100 KB or more are not reviewable" limit is not stated in the docs or LOG.md with that number, so Known limits says what docs/overseer.md says (a file with no `patch` from GitHub, 300 or more files, or a diff over `overseer.max_diff_bytes`); the repository owner is not named (the CODEOWNERS handle is not repeated); CODEOWNERS parity with the locked list is attributed to the comment in `.github/CODEOWNERS`.
@@ -228,7 +241,7 @@
 - Branch: task/m1b-3b-gateway-hardening. Start sha: 3e0f577 (merge of #38). NOTE: origin/main is now efdc341, where #39 reverted #38, so main does not contain the M1b-3 code these fixes apply to. This branch is based on 3e0f577 as the spec says; it will not merge cleanly onto main until the revert is itself reverted. Kevin decides how to land it.
 - What changed: (1) `grantStillApproved(run)` in api.js, called through `liveRun` at the top of pushBranch, openPullRequest, requestMerge (as a failed `run` check `grant_revoked`, decision logged, no GitHub call), reserve, settle, release, modelCall and journalAppend; refuses `grant_revoked`; missing or symlinked grants_dir or approval file counts as revoked; reads only grants_dir and the in-memory grant. (2) merge.js `up_to_date`: clean, has_hooks, unstable pass; behind "behind main", dirty "conflicts", unknown/null "retry", blocked "blocked_by_rules", else "unrecognized_state". (3) server.js: oversize request logs `request_too_large` once, replies the error code if writable, closes, ignores later chunks (never buffers more than max plus one chunk). (4) endRun busy message now "a push or merge call is still in flight; try again". (5) spend.jsonl created 0600 (src/grant/spend-log.js; an existing file is untouched). (6) docs/DEPLOY-egress.md, `egress: not checked ...` line in doctor output (formatDoctor only; exit code unchanged), docs/gateway.md updated (revocation, up_to_date, request size, busy).
 - Tests added: test/gateway-m1b3b.test.js (17: revoke on an open run, missing/symlinked dir and file, mergeable_state table of 10 values, unstable with pending check, oversize request, endRun busy message, spend mode, doctor egress line and exit code). Edited existing tests: gateway-merge.test.js (dirty/blocked details; the unstable row replaced by an unrecognized-state row), gateway-helpers.js (new `approveAllIn(config)` writes the approval file, because the gateway now re-checks it), gateway-round4/5/6.test.js (use approveAllIn). The allowlist and no-hardcoded-paths tests are unchanged.
-- Node versions run: 22.23.5 and 24.22.3, 957/957 each (940 before); check:self-model up to date on both. Node 20 is NOT installed on this Mac mini, so it was not run.
+- Node versions run: 22.23.5 and 24.22.3, 957/957 each (940 before); check:self-model up to date on both. Node 20 is NOT installed on this the second Mac, so it was not run.
 - Mutation checks: replacing `grantStillApproved(r)` in requestMerge with `true` turns the revocation test and the missing/symlinked grants_dir test red. Red-first: against the 3e0f577 sources the new test file fails (it does not even load: no EGRESS_LINE export).
 - Not done / surprises: DESIGN_M1B.md does not exist in this repo, so item 6's wording correction is not applied; the proof step "push again, expect head mismatch" is not written down anywhere in the repo (the real mismatch case is an outside push, already covered by the head_sha_differs test). The oversize reply carries no uid because there is no peer-uid probe by default. journalRead is not guarded (it spends nothing). Egress is documentation only. Hand items: lock test/gateway-m1b3b.test.js; repeat the Linux revoke and unstable proofs; decide how to land this given the revert.
 
@@ -420,7 +433,7 @@ Branch task/gateway-round-6, based on main 7aa93e0 (round 5 merge). Baseline 665
 ### Verification
 - Changed: src/gateway/api.js, src/gateway/runs.js, docs/gateway.md, test/gateway-round6.test.js, LOG.md. No locked path, no new dependency. self-model.json unchanged (check passes).
 - `npm test`: Node 22.23.5 670 tests, 670 pass, 0 fail, 0 skipped (includes test/grant-adapter.test.js and the locked-paths guard); Node 24.22.3 670/670. `npm run check:self-model` up to date on both. `npm audit --omit=dev` 0 vulnerabilities.
-- Nothing missing on this machine (Mac mini); no servermac-only path or tool was needed.
+- Nothing missing on this machine (the second Mac); no the always-on Mac-only path or tool was needed.
 
 ## 2026-11-24 (Gateway round 5: durable run file, durable reservation line, review leftovers)
 Branch task/gateway-round-5, based on origin/main 82ba650 (round 4 merge). Baseline before my change was 659 tests (round 4's own count); after: 665 on Node 22.23.5 and 24.22.3.

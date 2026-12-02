@@ -244,8 +244,8 @@ Run doctor as your normal user: never under `sudo` and never as the gateway user
   - The proof's runner account (`codespace`) had passwordless sudo and was in the `docker` group, both root-equivalent. The proof therefore shows that kernel permissions deny an ordinary user; it does not show that the real runner account has no root path. Doctor cannot detect sudo, docker or wheel membership.
 
 ### 2026-11-27, VM
-Reported by Kevin's proof chat from a raw log on servermac (`~/agentproof-evidence.log`); not re-verified when this record was written.
-- Environment: host servermac (Intel Mac, macOS 13.7.8). VM: Lima 2.3.0, vmType vz, Ubuntu 24.04.5 LTS, kernel 6.8.0-147-generic, 2 CPU, 4 GiB, `systemd-detect-virt` = `apple`. Runner `agentrun` (uid 1001, groups agentrun and users, no sudo; `sudo -n true` fails with "a password is required"). Gateway user `agentgw` (uid 999), group `agent-runner` (gid 988). The VM's separate admin account has passwordless sudo. The gateway ran on Node v20.20.2 copied root-owned to `/opt/agent-core-node`. Audited copy in `/opt/agent-core`, root-owned, `npm ci --omit=dev --ignore-scripts`.
+Reported by Kevin's proof chat from a raw log on the always-on Mac; not re-verified when this record was written.
+- Environment: host: the always-on Mac (Intel Mac, macOS 13.7.8). VM: Lima 2.3.0, vmType vz, Ubuntu 24.04.5 LTS, kernel 6.8.0-147-generic, 2 CPU, 4 GiB, `systemd-detect-virt` = `apple`. Runner `agentrun` (uid 1001, groups agentrun and users, no sudo; `sudo -n true` fails with "a password is required"). Gateway user `agentgw` (uid 999), group `agent-runner` (gid 988). The VM's separate admin account has passwordless sudo. The gateway ran on Node v20.20.2 copied root-owned to `/opt/agent-core-node`. Audited copy in `/opt/agent-core`, root-owned, `npm ci --omit=dev --ignore-scripts`.
 - Run 1, commit 5d18296f735740db446a3666dfa0366207ef11be, default `socket_dir` `/var/run/agent-gateway`:
   - Doctor as agentrun FAILED (a) through (f) with "trust anchor failed: /var/run on the path of socket_dir is a symbolic link (to /run)"; (g) and (h) passed.
   - With `socket_dir` set to `/run/agent-gateway` (same directory on disk): all 8 checks passed, exit 0, over a real ssh login with a clean environment, not sudo.
@@ -264,10 +264,10 @@ Reported by Kevin's proof chat from a raw log on servermac (`~/agentproof-eviden
   - Whether doctor fails when the `runner_uid` placeholder is left in was NOT tested.
 - Locked-set checksum, check (h):
 
-| commit | locked files | Linux (VM) | macOS (servermac) |
+| commit | locked files | Linux (VM) | macOS (the always-on Mac) |
 |---|---|---|---|
 | 5d18296 | 76 | `06e7695018e52106fdf801effe74a998b29d3d1b6be84dd47cdf9330eed07142` | `06e7695018e52106fdf801effe74a998b29d3d1b6be84dd47cdf9330eed07142` |
-| b427b39 | 76 | `88eb8cb2268203b0c9ff1a95e04886a8e4fc17edf59127d0bcf8f2efb748ff3d` | NOT yet confirmed (servermac install still at 5d18296) |
+| b427b39 | 76 | `88eb8cb2268203b0c9ff1a95e04886a8e4fc17edf59127d0bcf8f2efb748ff3d` | NOT yet confirmed (the always-on Mac install still at 5d18296) |
 
   The earlier `47a52caeb7a09b80990d7c5b47b7ec1b8bc7aa94450324850b12598e183540fa` (30 files) predates the lock.
 - Limits:
