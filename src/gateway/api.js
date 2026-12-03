@@ -14,7 +14,7 @@ import { createGithubClient } from './github.js';
 import { gatherFacts, evaluate, latestPush, recordMerge, buildPrBody, prTitle, liveMerge } from './merge.js';
 import { readHold } from './mergelog.js';
 import { loadRiskTable } from './risk.js';
-import { buildMessages, parseVerdict, diffText, runnerProviders, recordReview, readReviews, readClears, countedReviews, overseerCheck, readGrantSpec, createOverseerSpend, worstCase, sha256, MAX_TOKENS } from './overseer.js';
+import { buildMessages, parseVerdict, reasonShape, diffText, runnerProviders, recordReview, readReviews, readClears, countedReviews, overseerCheck, readGrantSpec, createOverseerSpend, worstCase, sha256, MAX_TOKENS } from './overseer.js';
 
 
 export const GATEWAY_VERSION = 'm1a.1';
@@ -399,7 +399,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         overseerSpend.settle(hold.id, cost);
         const reply = out.json?.choices?.[0]?.message?.content;
         const rv = parseVerdict(typeof reply === 'string' ? reply : null);
-        return done(rv, { ...meta, input_tokens: inTok ?? 0, output_tokens: outTok ?? 0, cost_micro: cost });
+        return done(rv, { ...meta, input_tokens: inTok ?? 0, output_tokens: outTok ?? 0, cost_micro: cost, ...reasonShape(reply), ...(rv.clamped ? { reasons_clamped: true } : {}) });
       } finally { r.merging = false; r.reviewing = false; r.inflight -= 1; }
     },
     async requestMerge(p) {
