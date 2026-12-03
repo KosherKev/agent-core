@@ -20,8 +20,8 @@ test('parseVerdict: an approve with 1 or 5 usable reasons is valid (200 characte
   assert.deepEqual(parseVerdict(approve(['1', '2', '3', '4', '5'])), { verdict: 'approve', reasons: ['1', '2', '3', '4', '5'] });
   assert.equal(parseVerdict(approve(['x'.repeat(200)])).verdict, 'approve');
 });
-test('parseVerdict: an approve with 0 reasons, 6 reasons, a 201-character reason, a blank reason, a non-string reason or no reasons field is block approve_without_reason', () => {
-  for (const r of [[], ['1', '2', '3', '4', '5', '6'], ['x'.repeat(201)], [' \t\n'], [''], ['ok', '  '], [5], ['ok', null], undefined]) assert.deepEqual(parseVerdict(approve(r)), NR, JSON.stringify(r));
+test('parseVerdict: an approve with 0 reasons, a blank reason, a non-string reason or no reasons field is block approve_without_reason', () => {
+  for (const r of [[], [' \t\n'], [''], ['ok', '  '], [5], ['ok', null], undefined]) assert.deepEqual(parseVerdict(approve(r)), NR, JSON.stringify(r));
   assert.deepEqual(parseVerdict('{"verdict":"approve","reasons":"fine"}').reasons, ['unparseable'], 'a non-array reasons field is still unparseable');
 });
 test('parseVerdict: a block with the same malformed reasons stays a block with today\'s lenient handling', () => {
@@ -47,7 +47,7 @@ async function reviewScenario(handler, calls) {
   return { call, t, close: async () => { await mock.close(); await fake.close(); } };
 }
 test('an approve without a reason is recorded and counted like an unparseable one: block line, overseer check blocked, one model call (no retry), not eligible', async () => {
-  for (const reply of [approve([]), approve(['x'.repeat(201)]), approve(undefined)]) {
+  for (const reply of [approve([]), approve(undefined)]) {
     const calls = { n: 0 };
     const s = await reviewScenario(() => chatOk(reply, { prompt_tokens: 100, completion_tokens: 10 }), calls);
     try {

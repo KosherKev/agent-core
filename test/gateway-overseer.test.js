@@ -64,7 +64,7 @@ test('requestReview approve: one review line, requestMerge overseer ok and eligi
     const r = await review(s);
     assert.equal(r.ok, true, JSON.stringify(r)); assert.deepEqual(r.result, { verdict: 'approve', reasons: ['looks fine'] });
     const l = lastLine(s);
-    assert.deepEqual(Object.keys(l).sort(), ['base_sha', 'branch', 'cost_micro', 'diff_sha256', 'head_sha', 'input_tokens', 'model', 'output_tokens', 'prompt_sha256', 'provider', 'reasons', 'repo', 'run_id', 'spec_sha256', 'ts', 'verdict']);
+    assert.deepEqual(Object.keys(l).sort(), ['base_sha', 'branch', 'cost_micro', 'diff_sha256', 'head_sha', 'input_tokens', 'model', 'output_tokens', 'prompt_sha256', 'provider', 'reasons', 'reasons_raw_count', 'reasons_raw_max_len', 'repo', 'run_id', 'spec_sha256', 'ts', 'verdict']);
     assert.equal(l.head_sha, HEAD); assert.equal(l.verdict, 'approve'); assert.equal(l.provider, 'ovp'); assert.equal(l.model, 'ov-model');
     assert.equal(l.input_tokens, 1000); assert.equal(l.output_tokens, 20); assert.equal(l.cost_micro, 1020); assert.match(l.prompt_sha256, /^[0-9a-f]{64}$/); assert.match(l.diff_sha256, /^[0-9a-f]{64}$/);
     assert.equal(statSync(s.reviewsFile).mode & 0o777, 0o600);
@@ -147,8 +147,6 @@ test('parseVerdict: an approve keeps 1 to 5 usable reasons (M1b-7: otherwise app
   assert.deepEqual(parseVerdict('{"verdict":"approve","reasons":["a","b"]}'), { verdict: 'approve', reasons: ['a', 'b'] });
   const NR = { verdict: 'block', reasons: ['approve_without_reason'], unparseable: true };
   assert.deepEqual(parseVerdict('{"verdict":"approve"}'), NR);
-  assert.deepEqual(parseVerdict(JSON.stringify({ verdict: 'approve', reasons: ['1', '2', '3', '4', '5', '6'] })), NR);
-  assert.deepEqual(parseVerdict(JSON.stringify({ verdict: 'approve', reasons: ['x'.repeat(201)] })), NR);
   assert.deepEqual(parseVerdict(JSON.stringify({ verdict: 'approve', reasons: ['x'.repeat(200)] })).reasons.length, 1);
   assert.deepEqual(parseVerdict('{"verdict":"approve","reasons":[1]}'), NR);
   assert.deepEqual(parseVerdict('{"verdict":"block","reasons":"x"}'), { verdict: 'block', reasons: [] });

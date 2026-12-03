@@ -13,6 +13,9 @@ import { grantHash, specPath, specBytesProblem, MAX_SPEC_BYTES } from './grants.
 export const MAX_TOKENS = 512;
 export const MAX_REASONS = 5;
 export const MAX_REASON_CHARS = 200;
+/** The most reasons and the longest reason an approve may carry before it is refused; between the stored limits and these it is clamped. */
+export const MAX_REASONS_RAW = 50;
+export const MAX_REASON_CHARS_RAW = 2000;
 export const MAX_TASK_SPEC_BYTES = 20_000;
 
 /** Fixed in this locked module. Not config, not runner-controlled. The data goes only in the user message. */
@@ -57,10 +60,39 @@ export function parseVerdict(text) {
   if (j.verdict !== 'approve' && j.verdict !== 'block') return BLOCK_UNPARSEABLE;
   const r = j.reasons;
   if (r !== undefined && !Array.isArray(r) && j.verdict === 'approve') return BLOCK_UNPARSEABLE; // an approval with a malformed reasons field is not trusted
+  if (j.verdict === 'approve') {
+    // validate the whole array first, then clamp to the stored limits: too many or too long is kept and marked, no usable reason is a block
+    if (rawGuardCode(r)) return BLOCK_NO_REASON;
+    if (r.length <= MAX_REASONS && r.every((x) => x.length <= MAX_REASON_CHARS)) return { verdict: 'approve', reasons: [...r] };
+    const kept = r.slice(0, MAX_REASONS).map((x) => x.slice(0, MAX_REASON_CHARS));
+    if (kept.some((x) => x.trim().length === 0)) return BLOCK_NO_REASON;
+    return { verdict: 'approve', reasons: kept, clamped: true };
+  }
   const okReasons = Array.isArray(r) && r.length <= MAX_REASONS && r.every((x) => typeof x === 'string' && x.length <= MAX_REASON_CHARS);
-  // an approval needs 1 to 5 usable reasons (non-blank, at most 200 characters each); a block keeps the lenient handling
-  if (j.verdict === 'approve' && !(okReasons && r.length >= 1 && r.every((x) => x.trim().length > 0))) return BLOCK_NO_REASON;
   return { verdict: j.verdict, reasons: okReasons ? [...r] : [] };
+}
+
+/** Why an approve's reasons array fails the raw limits, as a code, or null when it passes. `r` is the parsed `reasons` value. */
+function rawGuardCode(r) {
+  if (r === undefined) return 'reasons_missing';
+  if (!Array.isArray(r) || r.length === 0) return 'reasons_empty';
+  if (r.length > MAX_REASONS_RAW) return 'reasons_too_many';
+  if (r.some((x) => typeof x !== 'string')) return 'reasons_non_string';
+  if (r.some((x) => x.trim().length === 0)) return 'reasons_blank';
+  if (r.some((x) => x.length > MAX_REASON_CHARS_RAW)) return 'reasons_too_long';
+  return null;
+}
+
+/** Integers and a code about the reasons of a reply, never text: { reasons_raw_count, reasons_raw_max_len, guard_code? }, or {} when the reply is not one JSON object with a reasons array. */
+export function reasonShape(text) {
+  if (typeof text !== 'string') return {};
+  let j; try { j = JSON.parse(text); } catch { return {}; }
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return {};
+  if (Object.keys(j).some((k) => k !== 'verdict' && k !== 'reasons') || (j.verdict !== 'approve' && j.verdict !== 'block')) return {}; // the same replies parseVerdict calls unparseable
+  const guard = parseVerdict(text) === BLOCK_NO_REASON ? rawGuardCode(j.reasons) : null;
+  if (!Array.isArray(j.reasons)) return guard ? { guard_code: guard } : {};
+  const strs = j.reasons.filter((x) => typeof x === 'string');
+  return { reasons_raw_count: j.reasons.length, reasons_raw_max_len: strs.reduce((m, x) => Math.max(m, x.length), 0), ...(guard ? { guard_code: guard } : {}) };
 }
 
 /** The set of providers the run's own model calls used, from its spend log text. { providers:Set, unknown:boolean } */
