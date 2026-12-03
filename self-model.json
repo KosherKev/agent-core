@@ -196,6 +196,34 @@
       "path": "src/journal.js"
     },
     {
+      "name": "knowledge/index",
+      "path": "src/knowledge/index.js"
+    },
+    {
+      "name": "knowledge/querylog",
+      "path": "src/knowledge/querylog.js"
+    },
+    {
+      "name": "knowledge/rank",
+      "path": "src/knowledge/rank.js"
+    },
+    {
+      "name": "knowledge/refs",
+      "path": "src/knowledge/refs.js"
+    },
+    {
+      "name": "knowledge/scrub",
+      "path": "src/knowledge/scrub.js"
+    },
+    {
+      "name": "knowledge/sources",
+      "path": "src/knowledge/sources.js"
+    },
+    {
+      "name": "knowledge/tombstones",
+      "path": "src/knowledge/tombstones.js"
+    },
+    {
       "name": "ledger/durable",
       "path": "src/ledger/durable.js"
     },
