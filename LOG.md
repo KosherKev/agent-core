@@ -1,5 +1,23 @@
 # LOG
 
+## M1b-11: clamp overseer reasons, log the guard cause
+- What changed:
+  1. `src/gateway/overseer.js` `parseVerdict` (approve branch only): the whole `reasons` array is validated first (1 to 50 strings, each non-blank and at most 2000 characters, else `approve_without_reason`; a non-array stays unparseable). At most 5 reasons of at most 200 characters return the exact old shape. Otherwise the first 5 are kept, each cut to 200 characters, with `clamped: true`; a reason that is blank after cutting is the `approve_without_reason` block. New constants `MAX_REASONS_RAW = 50` and `MAX_REASON_CHARS_RAW = 2000`.
+  2. `src/gateway/overseer.js`: new exported `reasonShape(text)` returning integers and a guard code only (`reasons_raw_count`, `reasons_raw_max_len`, and `guard_code` when the reply became `approve_without_reason`); `{}` for non-JSON, extra keys, a wrong verdict, or no reasons array on a reply that is not a guard block. A guard block with no reasons array at all returns only `guard_code` (`reasons_missing`).
+  3. `src/gateway/api.js` `requestReview`: the extra fields passed to `done` now include `...reasonShape(reply)` and `reasons_clamped: true` when the verdict was clamped. Nothing else changed.
+  4. Existing tests: only the four assertions listed below.
+  5. `test/gateway-m1b11.test.js` (new, not locked): 10 tests.
+  6. `docs/overseer.md`: the approve table row updated and a clamp row added, the Repeatability section replaced with the measured 2026-12-03 facts (the effect of M1b-11 is stated as measured separately), and one sentence in "Blocks are sticky" that a guard block is a block like any other.
+  7. `self-model.json` unchanged: `check:self-model` passes, so item 7 did not apply.
+- Edited existing tests (found by text, line numbers in the edited files):
+  - `test/gateway-m1b7.test.js` lines 23 and 24: test renamed to drop "6 reasons, a 201-character reason,"; the cases `['1', '2', '3', '4', '5', '6']` and `['x'.repeat(201)]` removed from the list that expects `NR`.
+  - `test/gateway-m1b7.test.js` line 50: `approve(['x'.repeat(201)])` removed from the requestReview loop.
+  - `test/gateway-overseer.test.js` line 67: `reasons_raw_count` and `reasons_raw_max_len` added to the expected review-line key list in sorted position.
+  - `test/gateway-overseer.test.js` old lines 150 and 151: the two assertions for 6 reasons and a 201-character reason removed.
+- Tests: new tests: raw limits constants; clamp for 6, 12 and 50 reasons and 51 as `NR`; clamp for 201 and 2000 characters and 2001 as `NR`; the cases that stay `NR`; the unchanged old shape for 1 to 5 reasons; a block with odd reasons unchanged; `reasonShape` counts and every guard code; `reasonShape` never contains reason text (planted token-shaped string); `requestReview` with a 6 reason approve (recorded approve, 5 reasons, `reasons_clamped`, `requestMerge` sees it approved); `requestReview` with no reasons (block, `guard_code`). Counts: 1123 before (1080 unit, 43 acceptance), 1133 after. Mutations, each red then restored: clamp removed (3 tests: the two clamp tests and the requestReview clamp test), a blank reason clamping instead of blocking (the still-NR test), `reasonShape` returning the first reason text (the counts test and the no-text test).
+- Checks run and their output: diff names: `src/gateway/overseer.js`, `src/gateway/api.js`, `test/gateway-m1b7.test.js`, `test/gateway-overseer.test.js`, `test/gateway-m1b11.test.js`, `docs/overseer.md`, `LOG.md`. Nothing under `.github/`, `bin/`, `config/` or `src/knowledge/` changed. Suite, Node 22.23.5: 1133 tests, 1133 pass, 0 fail. Node 24.22.3: 1133, 1133 pass, 0 fail. `check:self-model` up to date. Matches for dash characters in the new text: 0; matches for host or user path strings: 0.
+- Not done / surprises: the spec lists `{}` for extra keys, which `parseVerdict` already treats as unparseable; `reasonShape` also returns `{}` for a wrong verdict for the same reason. The first attempt's worktree was not reused; its source patch was re-applied to a fresh branch from main. Node 20 not run (not installed).
+
 ## K0a: recall library
 - What changed:
   1. `src/knowledge/refs.js`: FACT refs `<kind>:<run_id>#<n>` and DOC refs `doc:<path>@<label>:<line>`, strict `parseRef`, `resolveRef` that returns the exact source line and refuses symlinks, `..`, absolute paths and over-long refs.
