@@ -248,6 +248,10 @@
       "path": "src/ledger/report.js"
     },
     {
+      "name": "recall-cli",
+      "path": "src/recall-cli.js"
+    },
+    {
       "name": "self-model",
       "path": "src/self-model.js"
     },
