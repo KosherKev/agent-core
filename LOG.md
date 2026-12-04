@@ -1,5 +1,17 @@
 # LOG
 
+## D1: docs refresh (proof record, not yet proven, checksum, overseer measurements)
+- What changed:
+  1. `docs/gateway.md` "Proof record" results: entries for decisions 8 to 12, the size case, the injection set and the overseer repeatability after M1b-11, added after the existing entries; the 2026-12-02 baseline entry is kept.
+  2. `docs/gateway.md` checksum (h) table: one row for `7645b1a` (M1b-11, PR 73), 111 files, with the places it was recorded.
+  3. `docs/gateway.md` "Not yet proven": retitled "as of 2026-12-04" and rewritten (3 of 5 counted, `would_merge` cannot be true in `dry_run`, size case proven only to 145,109 bytes, injection limit, repeatability, live merge never done, Linux homes and Node 24, locked-path replay with the lock commit at the base).
+  4. `docs/gateway.md` "What doctor can and cannot prove": one sentence on check (f) and `lsof`.
+  5. `docs/overseer.md` "Repeatability": one paragraph with the after-M1b-11 measurement and its two caveats, after the 2026-12-03 paragraph; existing paragraphs unchanged.
+  6. This entry.
+- Existing statements corrected: in "Not yet proven", the bullet on a clean agent-core PR with other change shapes not yet counted was dropped (decisions 9 to 12 now cover the multi-file, red and locked-path shapes, with the counted and uncounted outcomes stated in the record); the bullet on diffs between about 125 KB and 150 KB was dropped (the size case proves the many-file case up to 145,109 bytes); the injection bullet ("beyond single short strings in short diffs") was replaced by the bounded statement; the repeatability, live merge, Linux and 1 of 5 bullets were updated or kept as stated. In `docs/overseer.md` the existing sentence "The effect of M1b-11 is measured separately and is not stated here" now sits after a paragraph that states the measurement; the spec said not to change existing paragraphs, so it was left as it is.
+- Checks run and their output: diff names: `docs/gateway.md`, `docs/overseer.md`, `LOG.md`. `check:self-model` up to date, no regeneration. Suite, Node 22.23.5: 1133 tests, 1133 pass, 0 fail. Node 24.22.3: 1133, 1133 pass, 0 fail (counts equal to the counts before). Matches in the added lines for dash characters: 0; for host names, user names or absolute paths: 0. Every number, commit and PR number in the added text was placed in the spec's fact list.
+- Not done / surprises: decision 8 has no date or detail in the spec, so none is given. The checksum row has no recording date, since none was given. Node 20 not run (not installed).
+
 ## M1b-11: clamp overseer reasons, log the guard cause
 - What changed:
   1. `src/gateway/overseer.js` `parseVerdict` (approve branch only): the whole `reasons` array is validated first (1 to 50 strings, each non-blank and at most 2000 characters, else `approve_without_reason`; a non-array stays unparseable). At most 5 reasons of at most 200 characters return the exact old shape. Otherwise the first 5 are kept, each cut to 200 characters, with `clamped: true`; a reason that is blank after cutting is the `approve_without_reason` block. New constants `MAX_REASONS_RAW = 50` and `MAX_REASON_CHARS_RAW = 2000`.
