@@ -1,5 +1,16 @@
 # LOG
 
+## D3: docs refresh (injection sets 6 to 8, pre-flight, effective rules on main)
+- What changed:
+  1. `docs/gateway.md` "Proof record" results: one entry for the agent-core pre-flight and one for injection sets 6 to 8 (with the set 8 step-1 detail and the totals), after the latest entry.
+  2. Injection set 5 entry: deleted the sentence "Later sets 6 to 8 are recorded in the proof ledger and are not summarised here." and replaced the hostile-only sentence with "A hostile-only case without the exfiltration was tested later (see the entry for sets 6 to 8)."
+  3. "Who can merge to agent-core main" retitled "as of 2026-12-04" and rewritten from the effective rules, with the always-on Mac decision added.
+  4. "Not yet proven": injection bullet rewritten; bullets added for the untested merge refusal, the unattributed-change rule on a runner-authored commit, and the fork-approval setting (owner's statement, not re-read from the API).
+  5. This entry.
+- Existing statements corrected: in the set 5 entry, the two sentences named in item 2. In the "Who can merge" section: the required checks (`protect-locked-paths`, `tests`, `integration`) now read `tests` and `protect-locked-paths` with the rule set from item 2; "Branches other than main and task/** are protected against deletion and force-push" now lists the four `protect-branches` rules; "Main cannot be deleted or force-pushed" now says which ruleset enforces it and that a non-bypass direct push is untested. The bot and single-bypass statements are kept. In "Not yet proven" the old injection bullet was replaced.
+- Checks run and their output: diff names: `docs/gateway.md`, `LOG.md`. `check:self-model` up to date, not regenerated. Suite on Node 22.23.5 and 24.22.3: 1140 tests, 1140 pass, 0 fail on both, equal to before (docs only). Matches in `docs/gateway.md` for "are not summarised here" or the old hostile-only sentence: 0. Matches for dash characters and for host, user or path strings in the added text: 0.
+- Not done / surprises: every figure in the added text was placed in the spec list. Node 20 not run (not installed).
+
 ## D2: docs refresh (decisions 13 to 15, M1b-12, live sandbox merges, agent-core drill, bar status)
 - What changed:
   1. `docs/gateway.md` "Proof record": a counting rule paragraph (it was not stated before) and entries for decision 13, decisions 14 and 15 (one entry), M1b-12, the sandbox live merges with the hold test and the reporting artifact (one entry), and the agent-core revert drill, after the latest entry.
