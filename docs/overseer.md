@@ -60,7 +60,7 @@ On 2026-12-03, 20 identical calls (same task spec, same diff, same prompt, sandb
 
 After M1b-11 (install `7645b1a`), the same 20-call measurement on 2026-12-03 (`xai/grok-4.3`, sandbox install) gave 6 approves not clamped, 14 approves clamped, 0 guard blocks, 0 blocks, 0 unparseable replies and 0 errors. `reasons_raw_count` was 5 in all 20 calls; `reasons_raw_max_len` was 152 to 194 in the unclamped approves and 205 to 416 in the clamped ones, so the earlier guard blocks were caused by reason length, not count. Two caveats: this shows the guard blocks went from 13 to 0 by design, not that the model behaves better, since it still wrote a reason over 200 characters in 14 of 20 calls and the gateway cut it; and the earlier single block and single unparseable reply did not recur, but with 20 calls each that is not a measured change.
 
-A real decision counted toward the go-live bar therefore rests on one stochastic review. The effect of M1b-11 is measured separately and is not stated here.
+A real decision counted toward the go-live bar therefore rests on one stochastic review. The M1b-11 measurement is the paragraph above.
 
 ## Blocks are sticky
 - Any recorded block, on any head of the run and including blocks recorded without a model call, makes the overseer check fail with `blocked_earlier` until a human runs `agent review:clear <run_id> --note <text>` (gateway user only). When the last review of the current head is itself a block, the detail stays `blocked`.
