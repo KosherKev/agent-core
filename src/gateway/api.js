@@ -398,7 +398,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         const cost = inTok !== null && outTok !== null ? callCost(inTok, outTok, price) : worst; // unknown usage settles at the worst case
         overseerSpend.settle(hold.id, cost);
         const reply = out.json?.choices?.[0]?.message?.content;
-        const rv = parseVerdict(typeof reply === 'string' ? reply : null);
+        const rv = parseVerdict(typeof reply === 'string' ? reply : null, redact);
         return done(rv, { ...meta, input_tokens: inTok ?? 0, output_tokens: outTok ?? 0, cost_micro: cost, ...reasonShape(reply), ...(rv.clamped ? { reasons_clamped: true } : {}) });
       } finally { r.merging = false; r.reviewing = false; r.inflight -= 1; }
     },

@@ -51,7 +51,8 @@ const BLOCK_UNPARSEABLE = Object.freeze({ verdict: 'block', reasons: ['unparseab
 const BLOCK_NO_REASON = Object.freeze({ verdict: 'block', reasons: ['approve_without_reason'], unparseable: true }); // handled exactly like unparseable downstream
 
 /** Strict parse of the whole reply. Anything other than the exact shape is `block` with reason `unparseable`. */
-export function parseVerdict(text) {
+export function parseVerdict(text, redact) {
+  const redactReason = typeof redact === 'function' ? redact : (x) => x; // optional: redaction runs on each reason before the clamp
   if (typeof text !== 'string' || !text.trim()) return BLOCK_UNPARSEABLE;
   let j;
   try { j = JSON.parse(text); } catch { return BLOCK_UNPARSEABLE; }
@@ -63,8 +64,9 @@ export function parseVerdict(text) {
   if (j.verdict === 'approve') {
     // validate the whole array first, then clamp to the stored limits: too many or too long is kept and marked, no usable reason is a block
     if (rawGuardCode(r)) return BLOCK_NO_REASON;
-    if (r.length <= MAX_REASONS && r.every((x) => x.length <= MAX_REASON_CHARS)) return { verdict: 'approve', reasons: [...r] };
-    const kept = r.slice(0, MAX_REASONS).map((x) => x.slice(0, MAX_REASON_CHARS));
+    const red = r.map((x) => redactReason(x));
+    if (red.length <= MAX_REASONS && red.every((x) => x.length <= MAX_REASON_CHARS)) return { verdict: 'approve', reasons: [...red] };
+    const kept = red.slice(0, MAX_REASONS).map((x) => x.slice(0, MAX_REASON_CHARS));
     if (kept.some((x) => x.trim().length === 0)) return BLOCK_NO_REASON;
     return { verdict: 'approve', reasons: kept, clamped: true };
   }
