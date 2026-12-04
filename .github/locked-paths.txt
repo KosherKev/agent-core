@@ -56,3 +56,4 @@ test/gateway-m1b9.test.js
 docs/PLAYBOOK.md
 test/gateway-m1b10.test.js
 test/gateway-m1b11.test.js
+test/gateway-m1b12.test.js

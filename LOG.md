@@ -1,5 +1,20 @@
 # LOG
 
+## M1b-12: redact overseer reasons before the clamp
+- What changed:
+  1. `src/gateway/overseer.js` `parseVerdict(text, redact)`: optional second parameter; when it is not a function the identity is used, so every existing call behaves as before. Only the approve branch changed.
+  2. Approve branch: `rawGuardCode(r)` still validates the raw array; then each reason is redacted, and the same rules as before (at most 5 reasons of at most 200 characters, else keep the first 5 cut to 200 with `clamped: true`, blank after the cut is `approve_without_reason`) apply to the redacted reasons. Redaction now happens before the cut.
+  3. `reasonShape` unchanged: it still measures the raw reply.
+  4. `src/gateway/api.js` `requestReview`: the one call is now `parseVerdict(reply, redact)` with the `redact` already in scope. The `redact` in `done()` and the one in `handle()` are unchanged.
+  5. A block's reasons are unchanged.
+  6. `test/gateway-m1b12.test.js` (new, not locked): 7 tests, a to g as in the spec.
+  7. `docs/overseer.md`: one sentence in the clamp row that reasons are redacted before they are cut.
+  8. This entry.
+  9. `self-model.json` unchanged: `check:self-model` passes.
+- Tests: 7 new (a to g). Counts: 1133 before, 1140 after. Run against the unfixed code first: a, c and f failed (a: a 10 character prefix of the planted secret remained; c: the secret-only reason stayed unredacted; f: the recorded line carried a prefix of the configured secret). b and d passed on the unfixed code, as they document the old behaviour and the cut itself. e and g passed before and after. Mutations, each red then restored: removing the `redact` argument in `api.js` turns f red; making `parseVerdict` ignore its second argument turns a, c and f red.
+- Checks run and their output: diff names: `src/gateway/overseer.js`, `src/gateway/api.js`, `test/gateway-m1b12.test.js`, `docs/overseer.md`, `LOG.md`. Nothing under `.github/`, `bin/`, `config/` or `src/knowledge/` changed; no existing test changed. Suite, Node 22.23.5: 1140 tests, 1140 pass, 0 fail. Node 24.22.3: 1140, 1140 pass, 0 fail. `check:self-model` up to date. Matches for dash characters and for host, user or path strings in the added text: 0.
+- Not done / surprises: the spec expects (b) and (d) to fail on the unfixed code; they pass there by design (they assert the old cut and the cut itself). In (f) a reason of 190 filler characters plus the secret redacts to exactly 200 characters, so it is not clamped; the test therefore does not assert `reasons_clamped`. The planted secrets are fake strings built at run time and have neither the `sk-` nor the token prefix shapes, so only the whole-string match redacts them. Node 20 not run (not installed).
+
 ## D1: docs refresh (proof record, not yet proven, checksum, overseer measurements)
 - What changed:
   1. `docs/gateway.md` "Proof record" results: entries for decisions 8 to 12, the size case, the injection set and the overseer repeatability after M1b-11, added after the existing entries; the 2026-12-02 baseline entry is kept.
