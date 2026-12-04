@@ -53,6 +53,8 @@ A single file whose diff is roughly 100 KB or more has no `patch` in GitHub's co
 ## Reasons are text
 The `reasons` in a review are text from the model. They vary between runs, and temperature 0 does not make the provider's answer repeatable, so nothing in the gateway keys on reason wording. (An `approve` still needs one to five usable reasons, so that the record says something; see the table above.)
 
+M1b-12 (PR 78, merged as `4dd1fb7`): the overseer's reasons are now redacted before they are cut to 200 characters. Before, the redaction ran after the cut, and a cut could leave a prefix of a secret that the exact-match redactor no longer recognised. New file `test/gateway-m1b12.test.js` has 7 tests.
+
 ## Repeatability
 On 2026-12-02, before M1b-8, the same diff and the same task spec were reviewed 10 times on one install (5 on each of two repositories). 5 replies were an approve with reasons and 5 were an approve with an empty reasons list, which the parser turned into `block` with `approve_without_reason`.
 

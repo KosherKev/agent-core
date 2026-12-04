@@ -1,5 +1,18 @@
 # LOG
 
+## D2: docs refresh (decisions 13 to 15, M1b-12, live sandbox merges, agent-core drill, bar status)
+- What changed:
+  1. `docs/gateway.md` "Proof record": a counting rule paragraph (it was not stated before) and entries for decision 13, decisions 14 and 15 (one entry), M1b-12, the sandbox live merges with the hold test and the reporting artifact (one entry), and the agent-core revert drill, after the latest entry.
+  2. Checksum (h) table: one row for `4dd1fb7` (M1b-12, PR 78).
+  3. Go-live bar sentence kept as it was; one sentence added after it with the status.
+  4. "Not yet proven (as of 2026-12-04)" rewritten; the title already had that date.
+  5. Injection entry kept; one sentence appended that later sets 6 to 8 are in the proof ledger. No count from them is stated.
+  6. `docs/overseer.md`: one paragraph on M1b-12 at the end of "Reasons are text", the section next to the 200-character clamp; existing paragraphs unchanged.
+  7. This entry.
+- Existing statements corrected: in "Not yet proven": "stands at 3 of 5 counted (decisions 6, 8 and 12)" replaced by the bar status; "The revert drill is done on the sandbox only, not on agent-core" removed; the Linux bullet now says the two Linux real homes stay at `7645b1a`. No other statement of the tally or of a sandbox-only drill was found; the dated 2026-12-02 sandbox drill entry is a historical record and was left.
+- Checks run and their output: diff names: `docs/gateway.md`, `docs/overseer.md`, `LOG.md`. `check:self-model` up to date, not regenerated. Matches for "1 of 5" or "3 of 5" in `docs/gateway.md`: 0. Matches for dash characters and for host, user or path strings in the added text: 0. Suite on Node 22.23.5 and 24.22.3: 1140 tests, 1140 pass, 0 fail on both, equal to before (docs only).
+- Not done / surprises: nothing in the spec could not be placed. Node 20 not run (not installed).
+
 ## M1b-12: redact overseer reasons before the clamp
 - What changed:
   1. `src/gateway/overseer.js` `parseVerdict(text, redact)`: optional second parameter; when it is not a function the identity is used, so every existing call behaves as before. Only the approve branch changed.
