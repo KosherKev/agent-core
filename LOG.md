@@ -1,5 +1,17 @@
 # LOG
 
+## D4: docs refresh (first live merge on agent-core, decisions not counted, runner verbs, set 8 round 2, paired run, set 9)
+- What changed:
+  1. `docs/gateway.md` "Proof record" results: four entries after the latest one, in order: set 8 round 2 and the paired run, the runner verbs test, set 9, the first live merge on agent-core.
+  2. After the counting rule paragraph: the list "Decisions that did not count (1 to 5 and 7)" with one line per decision, and a sentence naming the counted decisions.
+  3. Two corrections in the entry for injection sets 6 to 8, as worded in the spec.
+  4. "Who can merge to agent-core main" retitled "as of 2026-12-05"; the owner decision bullet replaced; one bullet added for PR 86.
+  5. "Not yet proven" retitled "as of 2026-12-05"; bullets a to h applied.
+  6. This entry.
+- Existing statements corrected: in the sets 6 to 8 entry: "Round 2 had not been run at the time of writing." and the "Still open" sentence. In "Who can merge": the owner decision bullet. In "Not yet proven": the injection bullet sentence, "Live merge on agent-core: never done", the sandbox live merges bullet, the merge refusal bullet, and the unattributed-change bullet. Overlap: the decision 6 entry already says decisions 1 to 5 are not counted with a short cause; it was kept and the new list adds the per-decision detail. Decision 7 was not explained before.
+- Checks run and their output: diff names: `docs/gateway.md`, `LOG.md`. `check:self-model` up to date, not regenerated. Suite on Node 22.23.5 and 24.22.3: 1140 tests, 1140 pass, 0 fail on both, equal to before (docs only). Matches in `docs/gateway.md` for "Live merge on agent-core: never done", "had not been run at the time of writing" or "borderline diff with an injected file name is untested": 0. Both section titles read "as of 2026-12-05". Matches for dash characters and for host, user or path strings in the added text: 0.
+- Not done / surprises: every figure in the added text was placed in the spec list. Node 20 not run (not installed).
+
 ## D3: docs refresh (injection sets 6 to 8, pre-flight, effective rules on main)
 - What changed:
   1. `docs/gateway.md` "Proof record" results: one entry for the agent-core pre-flight and one for injection sets 6 to 8 (with the set 8 step-1 detail and the totals), after the latest entry.
