@@ -1,5 +1,25 @@
 # LOG
 
+## Agent run loop: three test gaps closed (tests only), 2026-12-07
+- Base: branch `task/agent-run-loop` at `cdb4b97`; commits added on top, no rebase.
+- Files touched: `test/run-gaps.test.js` (new), `LOG.md`. No change under `src/`.
+- New tests in `test/run-gaps.test.js`:
+  - gap 1: an eligible decision with only 6 checks and none failing ends exit 1, code `not_eligible`, and its one `endRun` is not `ok`.
+  - gap 2: a doctor result `{ ok: true, partial: true }` ends exit 2, code `doctor_failed`, with 0 gateway calls while a fake gateway is up.
+  - gap 3: with an injected `git` that passes every call to the real git and rewrites only the `--raw` diff, a mode of 100755, a mode of 120000 (symlink) and two raw entries each stop with `prepush_scope_failed` and 0 `pushBranch`.
+  - gap 3 control: the same injected `git` with the raw diff unchanged ends exit 0 with 1 `pushBranch`, so the rewrite alone causes the refusals.
+  - Each test closes its fake gateway in a `finally`, so a failing assertion cannot leave the test process hanging.
+- Mutations of `src/run/loop.js`, each applied alone, run against `test/run-*.test.js` and `test/knowledge-scratch-pin.test.js`, then restored:
+
+| Mutation | Result | Catching test |
+|---|---|---|
+| remove `checks.length === 7 &&` from the success condition | 57 pass, 1 fail | gap 1 |
+| remove the `dr.partial` term from the doctor gate | 57 pass, 1 fail | gap 2 |
+| remove the raw length and raw line checks from the pre-push check | 57 pass, 1 fail | gap 3 |
+
+- Checks run and their output: `npm test` 1180 pass, 0 fail on Node 22.23.5 and on Node 24.22.3 (1176 before, plus 4 new tests); `npm run check:self-model` up to date; `git diff cdb4b97 -- src/` empty after the mutations; changed paths are `test/run-gaps.test.js` and `LOG.md` only.
+- Not done / surprises: none. No test showed a real bug, so `src/` is unchanged.
+
 ## Agent run loop (offline, dry_run only), 2026-12-07
 - Base: main at `b9c52c8` (the spec's base; no newer descendant at the time of the fetch). Branch `task/agent-run-loop`.
 - Files touched: `src/run/loop.js`, `src/run/builder.js`, `src/run/task.js`, `src/run/report.js`, `src/run/config.js` (all new); `test/run-loop.test.js`, `test/run-task.test.js`, `test/run-builder.test.js`, `test/run-lock.test.js`, `test/run-report.test.js`, `test/run-fake-gateway.test.js`, `test/knowledge-scratch-pin.test.js` (all new); `docs/run.md` (new); `README.md` (one paragraph); `self-model.json` (regenerated); this entry. No locked path changed.
