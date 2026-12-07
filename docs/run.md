@@ -2,7 +2,7 @@
 
 `src/run/` is the runner side of `agent run`. One task with one pre-approved grant goes in. A gateway-backed builder edits one scratch file. The loop then pushes a branch, opens a pull request, gets one overseer review, asks the gateway for a merge decision and writes a report. While the gateway is in `dry_run`, the run ends at a recorded decision. The loop never merges, never talks to GitHub and never holds a key: every privileged step is a gateway socket verb.
 
-Status: the code is built and tested offline. The command `agent run` is not wired to it yet. That one line lives in `src/gateway/cli.js`, which is locked, so it is a separate change made by hand. Until then there is no way to start a run from the command line, and the tests call `runTask` directly. There is no second entry point on purpose, because it would skip the doctor gate.
+Status: `agent run <task directory>` is wired to this loop. `bin/agent` loads `src/run/` for the run command only, so the gateway process never loads it. The command is gated by a full doctor pass with no way around it, and doctor check (f) passes for the runner only as root on macOS, so on the always-on Mac the command is refused until that is fixed by a separate change.
 
 ## What a run may change
 
