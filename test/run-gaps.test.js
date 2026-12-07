@@ -25,3 +25,12 @@ test('gap 1: an eligible decision with only 6 checks is not exit 0', async () =>
     assert.notEqual(ends[0].params.outcome, 'ok');
   });
 });
+
+test('gap 2: a partial doctor result is refused before any gateway call', async () => {
+  await withWorld({}, async ({ gw, run }) => {
+    const r = await run({ doctor: async () => ({ ok: true, partial: true }) });
+    assert.equal(r.exit, EXIT.REFUSED);
+    assert.equal(r.report.stop.code, 'doctor_failed');
+    assert.equal(gw.calls.length, 0);
+  });
+});
