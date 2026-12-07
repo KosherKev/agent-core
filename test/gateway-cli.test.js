@@ -23,11 +23,63 @@ test('a failing doctor blocks agent run, whatever flags or environment are given
   }
 });
 
-test('with doctor passing, run prints not implemented in M1a and exits non-zero', async () => {
+test('with doctor passing, run needs exactly one task directory', async () => {
+  for (const argv of [['run'], ['run', 'a', 'b'], ['run', '--skip-doctor']]) {
+    const c = cap();
+    let called = false;
+    const code = await main(argv, { env: { AGENT_HOME: newHome() }, io: c.io, deps: { doctor: passing, runTask: async () => { called = true; return { outcome: 'ok', exit: 0 }; } } });
+    assert.equal(code, EXIT.USAGE, argv.join(' '));
+    assert.match(c.err.join('\n'), /usage: agent run <task directory>/);
+    assert.equal(called, false);
+  }
+});
+
+test('with doctor passing, run hands the task directory and the passed doctor result to the loop and returns its exit code', async () => {
   const c = cap();
-  const code = await main(['run'], { env: { AGENT_HOME: newHome() }, io: c.io, deps: { doctor: passing } });
-  assert.equal(code, EXIT.NOT_IMPLEMENTED);
+  const seen = [];
+  const run = async (a) => { seen.push({ task: a.task, doctor: await a.deps.doctor() }); return { outcome: 'blocked', exit: 3, files: { text: '/w/reports/x.txt' } }; };
+  const code = await main(['run', '/t/one'], { env: { AGENT_HOME: newHome() }, io: c.io, deps: { doctor: passing, runConfig: () => ({}), runTask: run } });
+  assert.equal(code, 3);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].task, '/t/one');
+  assert.equal(seen[0].doctor.ok, true);
+  assert.equal(seen[0].doctor.checks[0].id, 'a', 'the very doctor result that passed, not a made-up one');
+  assert.match(c.out.join('\n'), /agent run: blocked \(exit 3\)/);
+  assert.match(c.out.join('\n'), /report: \/w\/reports\/x\.txt/);
+});
+
+test('run: a bad run config or a loop that throws ends exit 1 with a short message and no stack', async () => {
+  const bad = cap();
+  assert.equal(await main(['run', '/t/one'], { env: { AGENT_HOME: newHome() }, io: bad.io, deps: { doctor: passing, runTask: async () => ({ outcome: 'ok', exit: 0 }), runConfig: () => { throw new Error('run config: unknown key "x"'); } } }), EXIT.FAILED);
+  assert.match(bad.err.join('\n'), /run config: unknown key/);
+  const boom = cap();
+  assert.equal(await main(['run', '/t/one'], { env: { AGENT_HOME: newHome() }, io: boom.io, deps: { doctor: passing, runConfig: () => ({}), runTask: async () => { throw new Error('x'.repeat(500)); } } }), EXIT.FAILED);
+  assert.ok(boom.err.join('\n').length < 400);
+});
+
+test('without a supplied loop, run says not implemented; and only bin/agent, only for run, imports the runner code', async () => {
+  const c = cap();
+  assert.equal(await main(['run', '/t/one'], { env: { AGENT_HOME: newHome() }, io: c.io, deps: { doctor: passing } }), EXIT.NOT_IMPLEMENTED);
   assert.match(c.err.join('\n'), /not implemented in M1a/);
+  assert.ok(!/\.\.\/run\//.test(readFileSync(join(root, 'src', 'gateway', 'cli.js'), 'utf8')), 'cli.js must not import src/run (it also runs the gateway)');
+  const bin = readFileSync(join(root, 'bin', 'agent'), 'utf8');
+  const [before, afterIf] = bin.split("if (argv[0] === 'run') {");
+  assert.ok(afterIf !== undefined && !before.includes('src/run/'), 'the runner imports come after the run check');
+  const block = afterIf.slice(0, afterIf.indexOf('\n}\n'));
+  assert.ok(block.includes("import('../src/run/loop.js')") && block.includes("import('../src/run/config.js')"), 'both imports are inside the run block');
+  assert.equal((bin.match(/src\/run\//g) ?? []).length, 2, 'only the two imports inside the run block');
+  assert.ok(!/^import .*src\/run/m.test(bin), 'no static import of the runner code');
+});
+
+test('a failing or partial doctor never reaches the loop', async () => {
+  const partial = async () => ({ ok: true, partial: { run: 2, of: 8 }, notes: [], checks: [] });
+  for (const doc of [failing, partial]) {
+    let called = false;
+    const c = cap();
+    const code = await main(['run', '/t/one'], { env: { AGENT_HOME: newHome() }, io: c.io, deps: { doctor: doc, runTask: async () => { called = true; return { outcome: 'ok', exit: 0 }; } } });
+    assert.equal(code, EXIT.FAILED);
+    assert.equal(called, false);
+  }
 });
 
 test('upgrade is not implemented; unknown commands print usage', async () => {
