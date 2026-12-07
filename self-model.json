@@ -248,6 +248,26 @@
       "path": "src/ledger/report.js"
     },
     {
+      "name": "run/builder",
+      "path": "src/run/builder.js"
+    },
+    {
+      "name": "run/config",
+      "path": "src/run/config.js"
+    },
+    {
+      "name": "run/loop",
+      "path": "src/run/loop.js"
+    },
+    {
+      "name": "run/report",
+      "path": "src/run/report.js"
+    },
+    {
+      "name": "run/task",
+      "path": "src/run/task.js"
+    },
+    {
       "name": "self-model",
       "path": "src/self-model.js"
     },

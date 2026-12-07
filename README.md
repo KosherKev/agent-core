@@ -86,3 +86,7 @@ Detail: `docs/gateway.md`, `docs/overseer.md`, `docs/merge-runbook.md`.
 - Adapter (`src/builder-adapter.js`): takes `{ repo, goal, grant, workdir }` (the grant is the `schemas/v1` grant), runs a read/write/list tool loop, writes only inside the task branch worktree (never `acceptance/`, `.github/`, `CODEOWNERS`, `src/validators.js`, `.git`-like segments, outside the grant's paths, or via symlinks; case, unicode and realpath are folded), and refuses reads of secrets, keys, `.env*`, `.git` and anything outside the workdir, commits work on the branch, and journals through the existing append-only API (mirrored to untracked `.agent-runs/<run_id>.jsonl`).
 - Exit codes: 0 ok, 1 failed, 2 refused or config error, 3 rate-limited (see LOG.md for backoff bounds), 4 grant exceeded (budget, tool-call limit or expiry reached mid-run, or the clock moved backwards; work so far is committed and a `grant-exceeded` issue says which limit and the numbers). The meter lives in `src/grant/`; prices in `config/prices.json`.
 - `npm run builder:smoke` is a live check for the owner to run with their own key. It is never run by tests or by the build agent.
+
+## Run loop
+
+`src/run/` holds the runner-side loop behind `agent run`: one task with one approved grant, one scratch file, one pull request, one overseer review and a recorded merge decision in dry run. See `docs/run.md` for how to make a task, approve its grant, run it and read the report. The `agent run` command is not wired to it yet; that is a locked change made by hand.

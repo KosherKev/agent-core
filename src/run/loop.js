@@ -1,0 +1,262 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { request as gatewayRequest } from '../gateway/client.js';
+import { discoveryPath, readDiscovery } from '../gateway/discovery.js';
+import { makeRedactor } from '../builder-redact.js';
+import { makeRunConfig } from './config.js';
+import { checkTask, loadTask, TASK_ID } from './task.js';
+import { runBuilder } from './builder.js';
+import { writeReport } from './report.js';
+
+export const EXIT = Object.freeze({ OK: 0, FAILED: 1, REFUSED: 2, BLOCKED: 3, GRANT_LIMIT: 4, UNKNOWN: 5, LIVE: 6 });
+const GRANT_CODES = new Set(['budget', 'tool_calls', 'grant_expired', 'grant_revoked']);
+const LOST_CODES = new Set(['run_not_open', 'request_outcome_unknown']);
+const NO_RETRY_REVIEW = new Set(['overseer_cap_reached', 'same_vendor', 'runner_vendor_unknown', 'no_price', 'overseer_not_configured', 'credential']);
+const CI_PENDING = /^(not_completed:|required_check_missing_or_not_successful:)/;
+
+const stamp = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, '');
+const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const defaultPidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const defaultGit = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 64 * 1024 * 1024 }).trim();
+
+// ------------------------------------------------------------------ the single-run lock
+function readLock(file) {
+  let o; try { o = JSON.parse(readFileSync(file, 'utf8')); } catch { return null; }
+  if (!o || typeof o !== 'object' || !Number.isSafeInteger(o.pid) || o.pid < 1 || typeof o.run_id !== 'string' || typeof o.started_at !== 'string') return null;
+  return o;
+}
+
+/** Take the lock with an exclusive create. A live holder is never displaced; a dead holder is replaced and named; anything unreadable refuses. */
+export function acquireLock(file, info, pidAlive = defaultPidAlive) {
+  const mine = JSON.stringify(info) + '\n';
+  const make = () => { writeFileSync(file, mine, { flag: 'wx', mode: 0o600 }); };
+  try { make(); return { ok: true }; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  const h = readLock(file);
+  if (!h) return { ok: false, code: 'run_lock_unreadable' };
+  if (pidAlive(h.pid)) return { ok: false, code: 'run_locked', holder: h.run_id };
+  try { unlinkSync(file); make(); } catch (e) { if (e.code === 'EEXIST') return { ok: false, code: 'run_locked', holder: null }; throw e; }
+  return { ok: true, takeover: { run_id: h.run_id, started_at: h.started_at } };
+}
+
+/** Remove the lock only if it still names this run. */
+export function releaseLock(file, runId) {
+  const h = readLock(file);
+  if (h && h.run_id === runId) { try { unlinkSync(file); } catch { /* already gone */ } }
+}
+
+// ------------------------------------------------------------------ the loop
+/**
+ * One task in, one report out. `task` is a task directory path or a parsed task.json. `deps` carries the doctor result and the
+ * injectable pieces (request, now, sleep, pidAlive, git, redact) so tests never touch the system. The loop ends at a recorded decision.
+ */
+export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
+  const now = deps.now ?? (() => Date.now());
+  const sleep = deps.sleep ?? defaultSleep;
+  const git = deps.git ?? defaultGit;
+  const send = deps.request ?? gatewayRequest;
+  const redact = deps.redact ?? makeRedactor(deps.secret ?? null);
+  const startedMs = now();
+  const rep = { run_id: null, task_id: null, outcome: 'refused', exit: EXIT.REFUSED, started_at: new Date(startedMs).toISOString(), ended_at: null, goal_sha256: null, base_sha: null, head_sha: null, live_mode_seen: false, calls: [], decisions: [], final_decision: null, review: null, stop: null, notes: [], journal_errors: 0 };
+  const paths = [config.workdir_root, config.socket_dir, process.cwd(), process.env.HOME].filter(Boolean);
+  const finishReport = () => {
+    rep.ended_at = new Date(now()).toISOString();
+    if (!config.workdir_root) return { clean: rep, files: null };
+    const w = writeReport(join(config.workdir_root, 'reports'), rep, { redact, paths });
+    return { clean: w.clean, files: { json: w.json, text: w.text } };
+  };
+  const result = (exit, outcome, stop) => {
+    rep.exit = exit; rep.outcome = outcome; if (stop) rep.stop = stop;
+    const { clean, files } = finishReport();
+    return { exit, outcome, report: clean, files };
+  };
+
+  if (typeof deps.doctor !== 'function') { rep.stop = { code: 'doctor_missing', detail: 'no doctor result supplied; refusing (fail closed)' }; return result(EXIT.REFUSED, 'refused'); }
+  let dr; try { dr = await deps.doctor(); } catch { dr = null; }
+  if (!dr || dr.ok !== true || dr.partial) return result(EXIT.REFUSED, 'refused', { code: 'doctor_failed', detail: 'the boundary checks did not pass' });
+  if (!config.workdir_root || !config.socket_dir) return result(EXIT.REFUSED, 'refused', { code: 'config_incomplete', detail: 'workdir_root and socket_dir are required' });
+
+  // 1. the single-run lock
+  const peekId = (() => { try { const d = typeof task === 'string' ? JSON.parse(readFileSync(join(task, 'task.json'), 'utf8')) : task; const id = d?.grant?.task_id ?? d?.task_id; return TASK_ID.test(id) ? id : 'unknown'; } catch { return 'unknown'; } })();
+  const runId = `run-${peekId}-${stamp(startedMs)}`;
+  rep.run_id = runId; rep.task_id = peekId;
+  mkdirSync(config.workdir_root, { recursive: true, mode: 0o700 });
+  const lockFile = join(config.workdir_root, 'agent-run.lock');
+  const lock = acquireLock(lockFile, { pid: process.pid, run_id: runId, started_at: new Date(startedMs).toISOString(), task_id: peekId }, deps.pidAlive ?? defaultPidAlive);
+  if (!lock.ok) return result(EXIT.REFUSED, 'refused', { code: lock.code, detail: lock.holder ? `another run holds the lock: ${lock.holder}` : 'the lock could not be taken; a human checks it' });
+  if (lock.takeover) { rep.lock_takeover = lock.takeover; rep.notes.push(`stale lock from run ${lock.takeover.run_id} replaced`); }
+  try {
+    return await runLocked();
+  } catch (e) {
+    rep.notes.push(`unexpected error: ${e && e.message ? e.message : String(e)}`);
+    return result(EXIT.FAILED, 'failed', { code: 'internal_error', detail: 'unexpected error in the loop' });
+  } finally { releaseLock(lockFile, runId); }
+
+  async function runLocked() {
+    // 2. the task
+    const loaded = typeof task === 'string' ? loadTask(task, config) : checkTask(task, config);
+    if (!loaded.ok) return result(EXIT.REFUSED, 'refused', { code: loaded.reason.split(':')[0], detail: loaded.reason });
+    const t = loaded.task;
+    rep.task_id = t.task_id; rep.goal_sha256 = t.goal_sha256;
+
+    // 3. the gateway
+    const disc = readDiscovery(discoveryPath(config.socket_dir));
+    if (!disc) return result(EXIT.REFUSED, 'refused', { code: 'gateway_unreachable', detail: 'no valid discovery file' });
+    let gone = false; // set when nothing more may be sent to the gateway
+    const call = async (method, params, timeoutMs = config.call_timeout_ms) => {
+      try {
+        const r = await send(disc.socket_path, method, params, { timeoutMs });
+        if (r && r.ok === true) { rep.calls.push({ method }); return { ok: true, result: r.result }; }
+        const code = typeof r?.error?.code === 'string' ? r.error.code : 'unknown';
+        rep.calls.push({ method, code });
+        return { ok: false, error: { code, message: String(r?.error?.message ?? '').slice(0, 300) } };
+      } catch (e) {
+        rep.calls.push({ method, code: 'transport' });
+        return { transport: true, message: String(e && e.message ? e.message : e).slice(0, 200) };
+      }
+    };
+    const ping = await call('ping', {});
+    if (!ping.ok || (ping.result?.instance_id !== undefined && ping.result.instance_id !== disc.instance_id)) return result(EXIT.REFUSED, 'refused', { code: 'gateway_unreachable', detail: 'ping failed or the instance does not match the discovery file' });
+
+    // 4. the workdir
+    const workdir = join(config.workdir_root, runId);
+    try {
+      git(['clone', '--quiet', '--', config.clone_url, workdir]);
+      rep.base_sha = git(['rev-parse', 'origin/main'], workdir);
+      git(['checkout', '-q', '-b', t.branch, 'origin/main'], workdir);
+    } catch { return result(EXIT.FAILED, 'failed', { code: 'clone_failed', detail: 'could not prepare the workdir' }); }
+    if (existsSync(join(workdir, t.target))) return result(EXIT.REFUSED, 'refused', { code: 'target_exists', detail: 'the scratch file already exists on main' });
+
+    // 5. openRun
+    const open = await call('openRun', { run_id: runId, grant: t.grant, provider: config.provider, model: config.model });
+    if (open.transport) { rep.unknown_at = 'openRun'; return result(EXIT.UNKNOWN, 'failed', { code: 'outcome_unknown', detail: 'outcome unknown at openRun' }); }
+    // grant_not_approved, invalid_grant and run_exists are the expected refusals; any other openRun error also stops before a run exists.
+    if (!open.ok) return result(EXIT.REFUSED, 'refused', { code: open.error.code, detail: open.error.message });
+
+    // 6. the journal
+    let jn = 0;
+    const journal = async (fields) => {
+      if (gone) return;
+      jn += 1;
+      const r = await call('journalAppend', { run_id: runId, entry: { schema_version: '1', id: `${runId}:j${jn}`, run_id: runId, at: new Date(now()).toISOString(), ...fields } });
+      if (!r.ok) rep.journal_errors += 1;
+    };
+    const attempt = (tried, outcome, reason) => journal({ kind: 'attempt', tried: String(tried).slice(0, 200), outcome, reason: String(reason || outcome).slice(0, 300) });
+    const issue = (category, severity, description, suggested_fix) => journal({ kind: 'issue', category, description, severity, suggested_fix });
+    await journal({ kind: 'reservation', doubt: 'The model may fail to finish, write outside its one file, or be blocked by the overseer.', action_taken: 'The run is limited to one scratch file and stops at a recorded merge decision in dry run.' });
+
+    const end = async (exit, outcome, stop, { endOutcome } = {}) => {
+      if (!gone) {
+        await attempt(`run ${outcome}`, endOutcome === 'ok' ? 'ok' : endOutcome, stop ? `${stop.code}: ${stop.detail}` : 'eligible decision');
+        const e = await call('endRun', { run_id: runId, outcome: endOutcome });
+        if (!e.ok) rep.notes.push(`endRun did not complete: ${e.error?.code ?? 'transport'}`);
+      }
+      return result(exit, outcome, stop);
+    };
+    // Stops after which nothing more is sent: the outcome is unknown, the gateway is gone, or live mode was seen.
+    const unknown = (at, extra = {}) => { gone = true; rep.unknown_at = at; if (extra.merge_report) rep.needs_merge_report = true; return result(EXIT.UNKNOWN, 'failed', { code: extra.code ?? 'outcome_unknown', detail: extra.detail ?? `outcome unknown at ${at}` }); };
+    const fromError = async (step, e) => {
+      const { code, message } = e;
+      if (LOST_CODES.has(code)) { gone = true; return result(EXIT.UNKNOWN, 'failed', { code, detail: `${step}: the gateway no longer has this run open or lost the request` }); }
+      if (code === 'merge_outcome_unknown') { gone = true; rep.needs_merge_report = true; rep.notes.push('Run agent merge:resolve for the earlier merge with an unknown outcome (gateway user only).'); return result(EXIT.UNKNOWN, 'failed', { code, detail: `${step}: ${message}` }); }
+      if (GRANT_CODES.has(code)) return end(EXIT.GRANT_LIMIT, 'failed', { code, detail: `${step}: ${message}` }, { endOutcome: 'failed' });
+      return end(EXIT.FAILED, 'failed', { code, detail: `${step}: ${message}` }, { endOutcome: 'failed' });
+    };
+
+    // 7. build
+    let n = 0;
+    const model = async (messages) => {
+      n += 1; const request_id = `${runId}:m${n}`;
+      for (let tryNo = 0; tryNo < 2; tryNo += 1) {
+        const r = await call('modelCall', { run_id: runId, request_id, provider: config.provider, model: config.model, messages, max_tokens: config.max_tokens }, config.model_timeout_ms);
+        if (r.transport) { if (tryNo === 0) continue; return { ok: false, kind: 'failed', code: 'transport', message: 'the model call failed twice' }; }
+        if (r.ok) return { ok: true, message: r.result?.message ?? null, finish_reason: r.result?.finish_reason ?? null };
+        const { code, message } = r.error;
+        return { ok: false, kind: GRANT_CODES.has(code) ? 'grant_limit' : LOST_CODES.has(code) ? 'lost' : 'failed', code, message };
+      }
+      return { ok: false, kind: 'failed', code: 'transport', message: 'the model call failed' };
+    };
+    const built = await runBuilder({ workdir, task: t, config, model, redact, rec: { attempt: (a, b, c) => attempt(a, b, c), issue: (c, s, d, f) => issue(c, s, d, f) } });
+    rep.builder = { status: built.status, steps: built.steps, tool_calls: built.tool_calls };
+    if (built.status === 'lost') { gone = true; return result(EXIT.UNKNOWN, 'failed', { code: built.code ?? 'run_not_open', detail: 'the gateway lost the run during the build' }); }
+    if (built.status === 'grant_limit') return end(EXIT.GRANT_LIMIT, 'failed', { code: built.code ?? 'grant_limit', detail: built.detail }, { endOutcome: 'failed' });
+    if (built.status === 'scope') return end(EXIT.FAILED, 'refused', { code: 'write_outside_scope', detail: built.detail }, { endOutcome: 'refused' });
+    if (built.status !== 'completed') return end(EXIT.FAILED, 'failed', { code: 'build_failed', detail: built.detail }, { endOutcome: 'failed' });
+
+    // 8 and 9. commit, then the pre-push check; nothing leaves this machine until the check passes
+    const gitc = (args) => git(['-c', 'user.name=agent-builder', '-c', 'user.email=agent-builder@localhost', '-c', 'commit.gpgsign=false', ...args], workdir);
+    const subject = `${t.task_id}: ${t.goal.replace(/[^\x20-\x7e]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60)}`;
+    try { gitc(['add', '-A']); gitc(['commit', '-q', '--no-verify', '-m', subject]); rep.head_sha = git(['rev-parse', 'HEAD'], workdir); } catch { return end(EXIT.FAILED, 'failed', { code: 'commit_failed', detail: 'git commit failed' }, { endOutcome: 'failed' }); }
+    const scopeOk = (() => {
+      try {
+        const names = git(['diff', '--name-only', `${rep.base_sha}..HEAD`], workdir).split('\n').filter(Boolean);
+        const raw = git(['diff', '--raw', '--no-renames', `${rep.base_sha}..HEAD`], workdir).split('\n').filter(Boolean);
+        return names.length === 1 && names[0] === t.target && raw.length === 1 && /^:000000 100644 \S+ \S+ A\t/.test(raw[0]);
+      } catch { return false; }
+    })();
+    if (!scopeOk) return end(EXIT.FAILED, 'failed', { code: 'prepush_scope_failed', detail: 'the change is not exactly the one scoped new file; nothing was pushed' }, { endOutcome: 'failed' });
+
+    // 10. pushBranch, never retried
+    const bundleFile = join(config.workdir_root, `${runId}.bundle`);
+    let b64;
+    try { git(['bundle', 'create', bundleFile, t.branch, '^origin/main'], workdir); b64 = readFileSync(bundleFile).toString('base64'); } catch { return end(EXIT.FAILED, 'failed', { code: 'bundle_failed', detail: 'could not create the bundle' }, { endOutcome: 'failed' }); } finally { try { rmSync(bundleFile, { force: true }); } catch { /* none */ } }
+    const push = await call('pushBranch', { run_id: runId, repo: config.gateway_repo, branch: t.branch, bundle_b64: b64 }, config.push_timeout_ms);
+    if (push.transport) return unknown('pushBranch');
+    if (!push.ok) return fromError('pushBranch', push.error);
+    await attempt('pushBranch', 'ok', 'branch pushed');
+
+    // 11. openPullRequest, never retried
+    const pr = await call('openPullRequest', { run_id: runId });
+    if (pr.transport) return unknown('openPullRequest');
+    if (!pr.ok) return fromError('openPullRequest', pr.error);
+    await attempt('openPullRequest', 'ok', 'pull request opened');
+
+    // 12. requestReview: at most two calls, the second only after an error that was not a verdict
+    let verdict = null;
+    for (let k = 1; k <= 2 && !verdict; k += 1) {
+      const r = await call('requestReview', { run_id: runId }, config.review_timeout_ms);
+      if (r.transport) return unknown('requestReview');
+      if (r.ok) { verdict = r.result; break; }
+      const { code } = r.error;
+      if ((code === 'overseer_unavailable' || code === 'overseer_rate_limited') && k === 1) { await sleep(config.review_retry_s * 1000); continue; }
+      if (code === 'review_cap') { rep.review_cap = true; return end(EXIT.FAILED, 'failed', { code, detail: 'the review limit is reached; a human must run agent review:clear' }, { endOutcome: 'failed' }); }
+      if (NO_RETRY_REVIEW.has(code) || code === 'overseer_unavailable' || code === 'overseer_rate_limited') return end(EXIT.FAILED, 'failed', { code, detail: `requestReview: ${r.error.message}` }, { endOutcome: 'failed' });
+      return fromError('requestReview', r.error);
+    }
+    if (!verdict || (verdict.verdict !== 'approve' && verdict.verdict !== 'block')) return end(EXIT.FAILED, 'failed', { code: 'review_unusable', detail: 'the review answer had no verdict' }, { endOutcome: 'failed' });
+    rep.review = { verdict: verdict.verdict, reasons: Array.isArray(verdict.reasons) ? verdict.reasons.map(String).slice(0, 5) : [] };
+    if (verdict.verdict === 'block') { rep.needs_review_clear = true; return end(EXIT.BLOCKED, 'blocked', { code: 'overseer_block', detail: 'the overseer blocked this change' }, { endOutcome: 'blocked' }); }
+    await attempt('requestReview', 'ok', 'overseer approved');
+
+    // 13. requestMerge, the decision
+    await sleep(config.ci_wait_first_s * 1000);
+    for (let k = 1; k <= config.ci_max_decisions; k += 1) {
+      const r = await call('requestMerge', { run_id: runId }, config.merge_timeout_ms);
+      if (r.transport) return unknown('requestMerge', { merge_report: true });
+      if (!r.ok) {
+        const { code, message } = r.error;
+        if (code === 'merge_hold') { rep.hold = true; return end(EXIT.BLOCKED, 'blocked', { code, detail: 'a merge hold is set on the gateway' }, { endOutcome: 'blocked' }); }
+        if (code === 'daily_cap_reached') return end(EXIT.BLOCKED, 'blocked', { code, detail: 'the daily merge cap is reached' }, { endOutcome: 'blocked' });
+        return fromError('requestMerge', { code, message });
+      }
+      const d = r.result ?? {};
+      const checks = Array.isArray(d.checks) ? d.checks : [];
+      const failing = checks.filter((c) => c && c.ok !== true);
+      rep.decisions.push({ mode: typeof d.mode === 'string' ? d.mode : 'unknown', eligible: d.eligible === true, would_merge: d.would_merge === true, failing: failing.map((c) => String(c.name)) });
+      rep.final_decision = rep.decisions.length - 1;
+      if (d.mode === 'live' || d.merge !== undefined) {
+        gone = true; rep.live_mode_seen = true;
+        const unclear = d.merge && d.merge.merged === false && (d.merge.unknown === true || d.merge.outcome === 'unknown');
+        if (unclear) rep.needs_merge_report = true;
+        return result(unclear ? EXIT.UNKNOWN : EXIT.LIVE, 'failed', { code: 'live_mode_seen', detail: 'a decision reported live mode; the loop stopped' });
+      }
+      if (d.eligible === true && checks.length === 7 && failing.length === 0) return end(EXIT.OK, 'ok', null, { endOutcome: 'ok' });
+      const pending = failing.length > 0 && failing.every((c) => c.name === 'checks' || (c.name === 'up_to_date' && /blocked by rules|retry/.test(String(c.detail)))) && failing.some((c) => c.name === 'checks')
+        && String(failing.find((c) => c.name === 'checks').detail).split('; ').every((x) => CI_PENDING.test(x));
+      if (!pending) return end(EXIT.FAILED, 'failed', { code: 'not_eligible', detail: `failing checks: ${failing.map((c) => c.name).join(', ') || 'none'}` }, { endOutcome: 'failed' });
+      if (k === config.ci_max_decisions) return end(EXIT.FAILED, 'failed', { code: 'ci_timeout', detail: 'the required checks did not finish in time' }, { endOutcome: 'failed' });
+      await sleep(config.ci_poll_s * 1000);
+    }
+    return end(EXIT.FAILED, 'failed', { code: 'ci_timeout', detail: 'no decision' }, { endOutcome: 'failed' });
+  }
+}

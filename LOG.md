@@ -1,5 +1,67 @@
 # LOG
 
+## Agent run loop: three test gaps closed (tests only), 2026-12-07
+- Base: branch `task/agent-run-loop` at `cdb4b97`; commits added on top, no rebase.
+- Files touched: `test/run-gaps.test.js` (new), `LOG.md`. No change under `src/`.
+- New tests in `test/run-gaps.test.js`:
+  - gap 1: an eligible decision with only 6 checks and none failing ends exit 1, code `not_eligible`, and its one `endRun` is not `ok`.
+  - gap 2: a doctor result `{ ok: true, partial: true }` ends exit 2, code `doctor_failed`, with 0 gateway calls while a fake gateway is up.
+  - gap 3: with an injected `git` that passes every call to the real git and rewrites only the `--raw` diff, a mode of 100755, a mode of 120000 (symlink) and two raw entries each stop with `prepush_scope_failed` and 0 `pushBranch`.
+  - gap 3 control: the same injected `git` with the raw diff unchanged ends exit 0 with 1 `pushBranch`, so the rewrite alone causes the refusals.
+  - Each test closes its fake gateway in a `finally`, so a failing assertion cannot leave the test process hanging.
+- Mutations of `src/run/loop.js`, each applied alone, run against `test/run-*.test.js` and `test/knowledge-scratch-pin.test.js`, then restored:
+
+| Mutation | Result | Catching test |
+|---|---|---|
+| remove `checks.length === 7 &&` from the success condition | 57 pass, 1 fail | gap 1 |
+| remove the `dr.partial` term from the doctor gate | 57 pass, 1 fail | gap 2 |
+| remove the raw length and raw line checks from the pre-push check | 57 pass, 1 fail | gap 3 |
+
+- Checks run and their output: `npm test` 1180 pass, 0 fail on Node 22.23.5 and on Node 24.22.3 (1176 before, plus 4 new tests); `npm run check:self-model` up to date; `git diff cdb4b97 -- src/` empty after the mutations; changed paths are `test/run-gaps.test.js` and `LOG.md` only.
+- Not done / surprises: none. No test showed a real bug, so `src/` is unchanged.
+
+## Agent run loop (offline, dry_run only), 2026-12-07
+- Base: main at `b9c52c8` (the spec's base; no newer descendant at the time of the fetch). Branch `task/agent-run-loop`.
+- Files touched: `src/run/loop.js`, `src/run/builder.js`, `src/run/task.js`, `src/run/report.js`, `src/run/config.js` (all new); `test/run-loop.test.js`, `test/run-task.test.js`, `test/run-builder.test.js`, `test/run-lock.test.js`, `test/run-report.test.js`, `test/run-fake-gateway.test.js`, `test/knowledge-scratch-pin.test.js` (all new); `docs/run.md` (new); `README.md` (one paragraph); `self-model.json` (regenerated); this entry. No locked path changed.
+- What changed:
+  - `runTask({ task, config, deps })` runs the steps of the spec in order: doctor result required (fail closed), single-run lock, task rules, discovery and `ping` (the ping instance id must match the discovery file), fresh clone and branch, `openRun`, journal, build, one commit, local scope check, `pushBranch`, `openPullRequest`, `requestReview`, `requestMerge`, final journal entry, `endRun`, report. Exit codes 0 to 6 as in the spec.
+  - The lock is `<work root>/agent-run.lock`, made with an exclusive create (0600). A live pid is never displaced, a dead pid is replaced and named in the report, an unreadable lock refuses and is kept, and the lock is removed in a finally only when it still holds this run id.
+  - The builder is a tool loop over the gateway `modelCall` verb with `read_file`, `write_file` and `list_dir`. Every path goes through `confine()`. Writes reach only the scoped file (exact match on both the given and the real path). Reads of another task's scratch file are refused, the scratch folder lists only the own file, and `.git` and `.agent-runs` are hidden. Tool calls are counted locally against `max_tool_calls`. Stop rules: a plain-text answer ends the build; 3 malformed replies in a row, a second truncation, `max_steps` or a write outside the scope end it as a failure.
+  - `makeTask` writes `task.json`, `grant.json` and `spec.txt`; defaults (0.25 USD, 40 tool calls, 2 hours, tier low) and every model id and timing are in `src/run/config.js`, overridable by a JSON file named in `AGENT_RUN_CONFIG`.
+  - Reports (`<work root>/reports/<run_id>.json` and `.txt`) pass every string through the existing redactor (`src/builder-redact.js`), remove known local paths, fold dashes and replace any other non-ASCII character.
+  - `self-model.json`: `npm run check:self-model` said stale after the new modules; regenerated with `npm run build` (61 modules). No locked file was needed.
+- Acceptance:
+  - T1 to T20 are covered by the new test files (T14 in `test/knowledge-scratch-pin.test.js`). The fake gateway is a real Unix socket server driven by the real `src/gateway/client.js`; no network.
+  - Suite on a clean main (`b9c52c8`, Node 22.23.5): 1140 tests, 1140 pass, 0 fail. On the branch: Node 22.23.5 1176 tests, 1176 pass, 0 fail; Node 24.22.3 1176 tests, 1176 pass, 0 fail. Command: `timeout 900 npm test`.
+  - `npm run build` then `npm run check:self-model`: up to date.
+  - Mutations, each applied alone, the named tests run, the code restored (git status clean afterwards):
+
+| Mutation | Failing tests |
+|---|---|
+| M1 retry `requestMerge` after a transport error | T8 |
+| M2 skip `requestReview` | T1, T2 (also T5, T16, T20) |
+| M3 index `.txt` under `docs/` in `sources.js` | T14 (both tests) |
+| M4 drop the pre-push scope check | T4 |
+| M5 continue to `requestMerge` after a block | T5 |
+| M6 allow writes to all of `docs/` | T18 |
+| M7 ignore `mode: live` | T11 |
+| M8 ask for a second review after a verdict | T20 (also T5) |
+| M9 remove the live-holder lock check | T19 (both lock-holder tests) |
+
+  - ASCII check of `docs/run.md`, the README lines added and this entry: 0 non-ASCII characters, 0 em or en dashes.
+- Deviations, each with the reason:
+  1. Tool protocol. The gateway `modelCall` forwards only `messages` and `max_tokens` to the provider, not tool definitions, so native tool calls are not available through it. The builder asks the model for one JSON object per tool call (`{"tool": ..., "path": ..., "content": ...}`) and treats a plain-text reply as the final answer. No gateway change was made; forwarding tool definitions would be a locked change and is not needed for this milestone.
+  2. Commit before the scope check. The loop stages everything in the worktree, makes the one commit, and then checks `git diff --name-only base..HEAD` (exactly the scoped file, added, mode 100644). The check runs before anything leaves the machine, which is what step 8 protects, and staging everything is what makes a stray file visible to it.
+  3. CI pending. A decision counts as "CI not finished" when `checks` fails only with `not_completed:` or `required_check_missing_or_not_successful:` items (no `failing:` item) and the only other failing check, if any, is `up_to_date` with the "blocked by rules" or "retry" detail. The proof record shows GitHub reports `blocked` while required checks run, so the spec's "only failing check is checks" rule alone would stop every real run at its first decision. Any other failing check still stops after one decision.
+  4. No `journalAppend` or `endRun` after exit 5 or 6. T8 and T11 require no later gateway verb when the outcome is unknown or live mode was seen; the run stays open for a human to check with `agent merge:report`.
+  5. `runTask` calls `deps.doctor()` and requires `ok` and not `partial`, in addition to refusing when it is missing. Doctor in `cli.js` stays the real gate.
+  6. The shared fake gateway lives in `test/run-fake-gateway.test.js` so every new test path matches `test/run-*.test.js`. Its own protocol self-test runs only when that file is the entry point.
+  7. `npm ci` was not run: `node_modules` in this worktree is a shared link, and a clean install would rewrite it for other checkouts. The installed versions match `package-lock.json`.
+- Reservations and issues: the pid check can mistake a reused pid for a live holder after a crash; that fails closed. Whether `groq` is configured on the gateway is not confirmed; a missing credential shows as a `credential` refusal and exit 1. What the Home Mac orchestrator loads on its own was not checked (outside the repo).
+- Status: done on the branch, pushed, not merged.
+- Next step: L1 (wire `agent run` in `src/gateway/cli.js` to `runTask`, locked, by hand); L2 (doctor check f for the runner on macOS, locked, its own spec); L3 (lock `test/knowledge-scratch-pin.test.js`, by hand). No new gateway verb is needed.
+- Revert: revert the branch commits; nothing outside the new paths, `README.md` and `self-model.json` changed.
+
 ## D4: docs refresh (first live merge on agent-core, decisions not counted, runner verbs, set 8 round 2, paired run, set 9)
 - What changed:
   1. `docs/gateway.md` "Proof record" results: four entries after the latest one, in order: set 8 round 2 and the paired run, the runner verbs test, set 9, the first live merge on agent-core.
