@@ -47,7 +47,8 @@ export const USAGE = `usage: agent <command>
   merge:release [--force]        (gateway user only) remove merge.hold; refuses while a merge with an unknown outcome is unresolved
   merge:resolve <run_id> (--merged --sha <40 hex> [--unverified] | --not-merged) --note <text>   (gateway user only) record what happened to a merge whose outcome was unknown
   review:clear <run_id> --note <text>   (gateway user only) clear the overseer blocks recorded so far on a run (a block stays until a human clears it); never edits a review line
-  run, upgrade   not implemented in M1a (run is gated by doctor)`;
+  run <task directory>   run one task (a directory holding task.json and spec.txt) through the gateway; gated by a full doctor pass, no flag skips it; ends at a recorded merge decision while the gateway is in dry_run
+  upgrade        not implemented in M1a`;
 
 /** True when `dir` does not exist or is not a directory (a symbolic link counts as not a directory). Other errors are not "missing". */
 export function grantsDirMissing(dir, lstat = lstatSync) {
@@ -161,8 +162,18 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
         // No flag, argument or environment variable skips this. A failing doctor blocks every run.
         const r = await doctor();
         if (!r.ok || r.partial) { io.err(formatDoctor(r)); io.err('agent run: refused because doctor failed'); return EXIT.FAILED; }
-        io.err(`agent run: ${NOT_IMPLEMENTED}`);
-        return EXIT.NOT_IMPLEMENTED;
+        const rest = argv.slice(1);
+        const gi = rest.indexOf('--gateway-user'); if (gi >= 0) rest.splice(gi, 2);
+        if (rest.length !== 1 || rest[0].startsWith('--')) { io.err('usage: agent run <task directory>   (a directory holding task.json and spec.txt)'); return EXIT.USAGE; }
+        // The runner-side loop is not imported here: this file also runs the gateway, which must never load code outside the locked set.
+        // bin/agent hands the loop in, only for the run command.
+        if (typeof deps.runTask !== 'function' || typeof deps.runConfig !== 'function') { io.err(`agent run: ${NOT_IMPLEMENTED} (no run loop was supplied to this entry point)`); return EXIT.NOT_IMPLEMENTED; }
+        const config = deps.runConfig(env);
+        // The doctor result that just passed is handed to the loop, which refuses unless it is a full pass; doctor is not run twice.
+        const result = await deps.runTask({ task: rest[0], config, deps: { doctor: async () => r, ...(deps.runDeps ?? {}) } });
+        io.out(`agent run: ${result.outcome} (exit ${result.exit})`);
+        if (result.files?.text) io.out(`report: ${result.files.text}`);
+        return result.exit;
       }
       case 'upgrade': io.err(`agent upgrade: ${NOT_IMPLEMENTED}`); return EXIT.NOT_IMPLEMENTED;
       case 'gateway': {

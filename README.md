@@ -1,6 +1,6 @@
 # agent-core
 
-The personal agent backbone: the versioned contracts (seams) that let the system extend itself safely, and the pieces that enforce them. This repo holds the contracts (JSON Schemas, validators, fixtures, ADRs), the run journal, the grant engine and ledger, the gateway (a separate-identity process that holds credentials, proxies model calls, pushes branches, opens pull requests and evaluates merges), the overseer client the gateway uses to review a change, an OpenRouter builder adapter, and the locked acceptance suite. It does not contain the orchestrator that plans and starts tasks, and there is no unattended agent loop here: `agent run` and `agent upgrade` print "not implemented".
+The personal agent backbone: the versioned contracts (seams) that let the system extend itself safely, and the pieces that enforce them. This repo holds the contracts (JSON Schemas, validators, fixtures, ADRs), the run journal, the grant engine and ledger, the gateway (a separate-identity process that holds credentials, proxies model calls, pushes branches, opens pull requests and evaluates merges), the overseer client the gateway uses to review a change, an OpenRouter builder adapter, and the locked acceptance suite. It does not contain the orchestrator that plans and starts tasks, and the run loop behind `agent run` (see docs/run.md); `agent upgrade` prints "not implemented".
 
 Tenets: modular (parts swap behind contracts), correctable (every change reversible), improvable (the agent upgrades itself through the same gates).
 
