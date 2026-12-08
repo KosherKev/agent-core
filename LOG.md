@@ -1496,3 +1496,48 @@ That the host will actually pass the right `vocabulary` and `builtins` (the gate
 - `checkCapabilityAllowed` now has two required inputs besides grant, manifest, registry and now: `vocabulary` always, and `builtins` for builtin manifests. Callers that used it without them are denied.
 - `builtinKey` throws on a manifest that cannot be hashed (like `definitionHash`); `checkCapabilityAllowed` catches it and denies.
 - The builtin key uses the manifest's own `definition_hash` when present, so a builtin that sets it is identified by what it claims; a host that wants to bind to content should leave it unset and list the computed hash.
+
+## Doctor check (f) macOS root attestation, L2, 2026-12-08
+- Base: main 70384f4. Branch l2-attest, 6 commits, no rebase.
+- Built from docs/doctor-f-attestation-spec.md v1 (sha256 af1635a8...) and addendum 1
+  (sha256 a371772139d0546e650a4d39a0f86f8b3c5bfaba91d8a8cde27a2089b107b70c), both planner
+  specs, not part of this repository.
+- Files: src/gateway/attest.js (new), src/gateway/fcheck.js (new, the shared pid-is-gateway
+  decision used by both the doctor and the root job), src/gateway/doctor.js (the darwin
+  fallback and PASS via attestation text), src/gateway/probes.js (real attestation probes
+  and realAttestDeps), src/gateway/sys.js (processStart), src/gateway/client.js (pingBounded),
+  src/gateway/tools.js (optional maxBuffer on the trusted-tool runners), src/gateway/cli.js
+  (doctor --attest), test/gateway-attest.test.js (new, 65 tests), .github/locked-paths.txt
+  and CODEOWNERS (added the new test file).
+- Root attest job: sudo agent doctor --only f --attest --gateway-user <name>. It is its own
+  function (attestOnce), not the normal doctor: it prints only a closed set of fixed lines
+  (addendum section 4) and never a byte that a config file, a ping reply, ps or lsof returned.
+  Every file read goes through readControlledFile (O_NOFOLLOW | O_NONBLOCK open, fstat on the
+  descriptor, owner and mode check, size cap plus one byte). A 20 s watchdog removes any
+  existing attestation and fails closed on a hang.
+- Runner side: doctor (f) tries the file only on darwin, only when uid is not 0, and only
+  when the native scan answered null. verifyAttestation enforces the 120 s cap itself whatever
+  the file says, checks the directory chain and the open descriptor's own fstat (not an
+  earlier lstat), and requires the pid, the ps start time and the ping instance id to match
+  the live gateway exactly. Any failure falls back to today's FAIL text and exit code, with
+  the reason added to notes; a pass is marked via:'attestation' and printed
+  'PASS via attestation (f) ...', never a plain PASS.
+- Tests (test/gateway-attest.test.js, 65 tests): the verifier's boundary cases (A6 to A14),
+  the runner path through runDoctor (A1 to A5, A15, A23), the writer (A21, A22), attestOnce
+  success and all 24 failure codes with the canary check (A25) that scans every output for
+  any slice of an 8-character planted secret placed in the config, the pid file, the ping
+  reply, ps, lsof and a thrown error message, path pinning and oversize guards (A26 to A29),
+  the real bounded ping against a Unix socket (A29), the watchdog (A30), the exact set of
+  probes a success run touches (A31), and that attestOnce and the doctor's (f) agree on five
+  process and listener states (A32).
+- Mutation check: 22 mutations (most of v1's X1 to X18 plus addendum Y1, Y5, Y6, Y9) applied
+  one at a time with a Python driver, each restored with git checkout; every one was caught
+  by the new test file. Not separately run: a few mutations that only restate an already
+  covered line (recorded as duplicates of an applied one).
+- Checks run: npm test, 1249 pass, 0 fail, Node 22; npm run check:self-model up to date
+  (self-model.json rebuilt, 63 modules). (h) sha256 766e896ec3805ea93ef95988131e32e892875ab2524308ff00ca9d1511c47ba0
+  over 116 locked files (was 89da78ab... over 112 files on servermac install 4dd1fb7; the
+  delta is the three new files plus one line each in locked-paths.txt and CODEOWNERS).
+- Not built here (proof thread's work per the spec): the refresher LaunchDaemon, its plist,
+  install/uninstall scripts, newsyslog entry, and every servermac proof P0 to P14.
+- Status: ready for review. High tier, every file locked; Kevin merges by hand.

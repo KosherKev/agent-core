@@ -385,5 +385,15 @@ It can prove, as the user running it: the config the gateway validated, the owne
 It cannot prove: anything about a user other than the one running it; that no other path to the credential exists (a root-readable backup, a sudo rule, a shared group); that the runner group contains only the intended users; whether the runner account has root-equivalent access (sudo, wheel, the docker group, root-owned setuid helpers); that the gateway binary is the audited one; or that a hostile gateway answers `ping` truthfully (doctor trusts the pid and layout it reports only after cross-checking the process's command line and uid). Root bypasses permissions, so doctor refuses to run its probes as root.
 On macOS, check (f) uses `lsof`, which sees only the same user, so (f) fails when run as the runner and passes as root; on Linux it passes as the runner.
 
+### macOS: check (f) for the runner by root attestation (L2)
+
+On macOS the runner cannot see the gateway's sockets, so (f) can pass for the runner only through a short statement written by root: "at this time, root looked at this exact gateway process and it had no TCP listening socket". The runner's (f) uses it only on macOS, only when the runner is not root, and only when its own scan answered "cannot tell". Linux, root and a successful scan never read the file. Today's FAIL text and exit code are unchanged when the file is missing, stale or wrong; the reason goes into a NOTE line.
+
+- Writer: `sudo node /opt/agent-core/bin/agent doctor --only f --attest --gateway-user <name>`, with `AGENT_HOME` and `AGENT_GATEWAY_SOCKET` set by a root-owned plist. It is its own function (`attestOnce`, `src/gateway/attest.js`), not the doctor: it prints one fixed line (`attest: written pid <n> expires <iso>` or `attest: not written code <code>; ...`) and never any text from a file, ping reply, `ps` or `lsof`. Any failure removes the old file.
+- File: `/opt/agent-core-attest/doctor-f.json` (constant in code), root:wheel 0644, directory root:wheel 0755 created by the install script, six keys: version, pid, start time, instance id, written_at, expires_at. The runner accepts it for at most 120 s, only for the same pid, the same `ps` start time and the same ping instance id, and never from the future by more than 5 s.
+- Output: a pass through the file is printed `PASS via attestation (f) ...`, never a plain PASS.
+- The refresher (a root LaunchDaemon running the writer every 60 s), its install and the proofs are not part of this repository's code. Proof record: not yet run on the real machine.
+- What it does not prove: that the gateway has no TCP listener at any instant other than the one root sampled.
+
 ## What it does not do yet
 No revert, no branch deletion, no squash or rebase, no GitHub merge queue or asynchronous merge API, no forks or private repos (see "Live merge"), no payments merge, no network transport or mTLS, no packaging (systemd, docker, installer), no paid models, no SQLite store, no native peer-credential reader. It creates no OS users and changes no system permissions (it only creates `socket_dir` if missing).

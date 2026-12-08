@@ -5,7 +5,8 @@ import { randomBytes } from 'node:crypto';
 import { agentHome, loadConfig } from './config.js';
 import { runInit } from './init.js';
 import { runDoctor, formatDoctor } from './doctor.js';
-import { realProbes } from './probes.js';
+import { attestOnce } from './attest.js';
+import { realProbes, realAttestDeps } from './probes.js';
 import { createFileLedgerStore } from './store.js';
 import { createRunStore } from './runs.js';
 import { loadCredentials } from './credentials.js';
@@ -32,7 +33,7 @@ import { readdirSync } from 'node:fs';
 
 export const USAGE = `usage: agent <command>
   init           create AGENT_HOME, config.json and directories (never overwrites)
-  doctor         run the boundary checks as the runner user (exit 1 if any fails)
+  doctor         run the boundary checks as the runner user (exit 1 if any fails); macOS root job: sudo agent doctor --only f --attest --gateway-user <name>
                  --gateway-user <name>  who the gateway is; REQUIRED when config.json is unreadable by you (the normal runner case)
                  AGENT_GATEWAY_SOCKET=<socket_dir>/gateway.sock is only a location hint, never trusted
                  --only a,b,f  runs part of the checks: prints PARTIAL and is never a full pass
@@ -117,6 +118,12 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
         const i = argv.indexOf('--only');
         const only = i >= 0 ? String(argv[i + 1] ?? '').split(',').map((x) => x.trim()).filter(Boolean) : undefined;
         if (i >= 0 && (!only.length || only.some((x) => !/^[a-h]$/.test(x)))) { io.err('agent doctor: --only takes a comma list of check ids a to h'); return EXIT.USAGE; }
+        if (argv.includes('--attest')) { // root writes a short-lived statement for the runner's check (f); never the normal doctor output (attest.js)
+          if (!(only?.length === 1 && only[0] === 'f')) { io.err('agent doctor: --attest needs --only f and nothing else'); return EXIT.USAGE; }
+          const args = { only, home, socketPath: env.AGENT_GATEWAY_SOCKET, gatewayUser: gwUserArg };
+          const out = await (deps.attest ?? ((a) => attestOnce({ args: a, deps: realAttestDeps() })))(args);
+          io.out(out.line); return out.exit === 2 ? EXIT.USAGE : out.exit === 0 ? EXIT.OK : EXIT.FAILED;
+        }
         const r = await doctorFor(only); io.out(formatDoctor(r)); return r.ok ? EXIT.OK : EXIT.FAILED;
       }
       case 'status': {

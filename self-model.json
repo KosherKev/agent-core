@@ -64,6 +64,10 @@
       "path": "src/gateway/api.js"
     },
     {
+      "name": "gateway/attest",
+      "path": "src/gateway/attest.js"
+    },
+    {
       "name": "gateway/cli",
       "path": "src/gateway/cli.js"
     },
@@ -86,6 +90,10 @@
     {
       "name": "gateway/doctor",
       "path": "src/gateway/doctor.js"
+    },
+    {
+      "name": "gateway/fcheck",
+      "path": "src/gateway/fcheck.js"
     },
     {
       "name": "gateway/github",
