@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { runToolSync, ToolError } from './tools.js';
 
+
 /**
  * Small OS lookups with no network: group name to gid, and what is running under a pid.
  * Both return null when they cannot answer, and callers treat null as a failure (fail closed).
@@ -53,10 +54,23 @@ export function processInfo(pid) {
     return { pid, uid: u ? Number(u[1]) : null, cmdline: raw.split('\0').filter(Boolean).join(' ') };
   } catch { /* not Linux, or /proc hidden: fall back to ps */ }
   try {
-    const out = runToolSync('ps', ['-o', 'uid=,command=', '-p', String(pid)]).trim();
+    const out = runToolSync('ps', ['-o', 'uid=,command=', '-p', String(pid)], { maxBuffer: 4096 }).trim();
     const m = /^(\d+)\s+(.*)$/.exec(out);
     return m ? { pid, uid: Number(m[1]), cmdline: m[2] } : null;
   } catch { return null; }
+}
+
+const START_RE = /^[A-Z][a-z]{2} [A-Z][a-z]{2} \d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/;
+/** The only shape of a process start time this code accepts (the collapsed `ps -o lstart=` text), or null. */
+export const normalizeStart = (text) => { if (typeof text !== 'string') return null; const s = text.trim().replace(/\s+/g, ' '); return START_RE.test(s) ? s : null; };
+
+/**
+ * The start time of a live process as the collapsed `ps -o lstart=` text ("Www Mmm d hh:mm:ss yyyy"), or null (not running, cannot be read, or an
+ * unexpected shape). Compared only as a raw string: the same tool, the same fixed environment and the same normalisation on both sides.
+ */
+export function processStart(pid) {
+  if (!Number.isSafeInteger(pid) || pid < 1) return null;
+  try { return normalizeStart(runToolSync('ps', ['-o', 'lstart=', '-p', String(pid)], { maxBuffer: 4096 })); } catch { return null; }
 }
 
 /** Does this command line look like `.../agent gateway` (the gateway process started by bin/agent)? */

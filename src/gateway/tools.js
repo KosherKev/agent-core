@@ -35,15 +35,15 @@ export function resolveTool(name, { platform = process.platform, statFn = statSy
 
 const base = { env: TOOL_ENV, encoding: 'utf8', timeout: 5000 };
 /** Run a trusted tool and return its stdout. Throws ToolError (refused) or the child's own error. */
-export function runToolSync(name, args, { platform, statFn, exec = execFileSync } = {}) {
+export function runToolSync(name, args, { platform, statFn, exec = execFileSync, maxBuffer } = {}) {
   const path = resolveTool(name, { platform, statFn });
-  return exec(path, args, { ...base, stdio: ['ignore', 'pipe', 'ignore'] });
+  return exec(path, args, { ...base, ...(maxBuffer ? { maxBuffer } : {}), stdio: ['ignore', 'pipe', 'ignore'] }); // maxBuffer: a longer answer is an error (fail closed)
 }
 /** Async variant: resolves { err, out } like execFile's callback (err is a ToolError when refused). */
-export function runToolAsync(name, args, { platform, statFn, exec = execFile } = {}) {
+export function runToolAsync(name, args, { platform, statFn, exec = execFile, maxBuffer } = {}) {
   return new Promise((res) => {
     let path; try { path = resolveTool(name, { platform, statFn }); } catch (err) { res({ err, out: '' }); return; }
-    exec(path, args, base, (err, out) => res({ err, out }));
+    exec(path, args, maxBuffer ? { ...base, maxBuffer } : base, (err, out) => res({ err, out }));
   });
 }
 
