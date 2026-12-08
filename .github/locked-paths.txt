@@ -17,6 +17,7 @@ test/ledger.test.js
 src/gateway/
 bin/agent
 test/gateway-api.test.js
+test/gateway-attest.test.js
 test/gateway-cli.test.js
 test/gateway-config.test.js
 test/gateway-doctor.test.js

@@ -17,6 +17,7 @@
 /src/gateway/ @KosherKev
 /bin/agent @KosherKev
 /test/gateway-api.test.js @KosherKev
+/test/gateway-attest.test.js @KosherKev
 /test/gateway-cli.test.js @KosherKev
 /test/gateway-config.test.js @KosherKev
 /test/gateway-doctor.test.js @KosherKev
