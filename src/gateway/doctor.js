@@ -3,7 +3,8 @@ import { agentHome } from './config.js';
 import { loadGatewayPrices, checkPriceTable } from './prices.js';
 import { DEFAULT_PRICE_FILE } from '../grant/index.js';
 import { homeProblems, configFileProblems, socketDirProblems, socketProblems } from './layout.js';
-import { isGatewayCmdline } from './sys.js';
+import { gatewayProcessProblem, wellFormedPing } from './fcheck.js';
+import { verifyAttestation } from './attest.js';
 import { MIN_GIT } from './push.js';
 
 const pass = (id, name, why) => ({ id, name, ok: true, why, fix: null });
@@ -14,8 +15,7 @@ const isInt = (n) => Number.isSafeInteger(n) && n >= 0;
 const known = (v) => (v === undefined || v === null ? null : String(v));
 const isStr = (s) => typeof s === 'string' && s.length > 0 && s.length < 1024;
 
-/** A reply to `ping` is well formed only if it is ok:true with a version, an uptime and a pid. A refused or silent server never gets this far. */
-export const wellFormedPing = (r) => !!r && r.ok === true && !!r.result && typeof r.result.version === 'string' && isInt(r.result.uptime_ms) && Number.isSafeInteger(r.result.pid) && r.result.pid > 0;
+export { wellFormedPing };
 
 function describedConfig(layout, home) {
   const l = layout;
@@ -37,7 +37,7 @@ function describedConfig(layout, home) {
  * the trust checks are refused. A run with a readable config.json (the gateway user's own) proves nothing about the runner boundary.
  * Returns { ok, checks, partial, notes }; `partial` is { run, of } when --only left checks out, else null.
  */
-export async function runDoctor({ home = agentHome(), probes, priceFile = DEFAULT_PRICE_FILE, socketPath, only, gatewayUser } = {}) {
+export async function runDoctor({ home = agentHome(), probes, priceFile = DEFAULT_PRICE_FILE, socketPath, only, gatewayUser, platform = process.platform } = {}) {
   const checks = [];
   const safe = async (id, name, fn, fixOnError) => {
     try { checks.push(await fn()); } catch { checks.push(fail(id, name, 'check could not run (probe error)', fixOnError)); }
@@ -45,6 +45,15 @@ export async function runDoctor({ home = agentHome(), probes, priceFile = DEFAUL
 
   // The handshake runs at most once; (a) may need it to learn the layout and (b), (e), (f) reuse it.
   let pinged = null;
+  /** The root attestation for this pid, judged by attest.js; absent probes mean "none available" (fail closed). { ok, ... } or { ok:false, reason }. */
+  const tryAttestation = (pid, instanceId) => {
+    try {
+      if (typeof probes.readAttestation !== 'function' || typeof probes.processStart !== 'function') return { ok: false, reason: 'this probe set has no attestation support' };
+      const read = probes.readAttestation();
+      const nowMs = typeof probes.now === 'function' ? probes.now() : Date.now();
+      return verifyAttestation({ read, nowMs, pid, liveStart: probes.processStart(pid), instanceId });
+    } catch { return { ok: false, reason: 'the attestation could not be checked' }; }
+  };
   const ping = async (path) => {
     if (!pinged) { try { const r = await probes.ping(path); pinged = wellFormedPing(r) ? { ok: true, reply: r.result } : { ok: false, why: 'the gateway answered, but not with a well-formed ping reply' }; } catch { pinged = { ok: false, why: 'the gateway refused the connection, closed it or did not answer' }; } }
     return pinged;
@@ -237,16 +246,21 @@ export async function runDoctor({ home = agentHome(), probes, priceFile = DEFAUL
   await withCfg('f', 'no TCP listener', async (c) => {
     const answering = pinged?.ok ? pinged.reply.pid : null;
     const filePid = probes.readPid(c.pid_file);
-    const pid = answering ?? filePid;
-    if (!pid) return fail('f', 'no TCP listener', 'gateway pid is unknown (the gateway did not answer and the pid file is unreadable)', 'start the gateway; if doctor runs as the runner it learns the pid from ping');
-    if (answering && filePid && answering !== filePid) return fail('f', 'no TCP listener', `pid file says ${filePid} but the gateway answering on the socket is ${answering}`, 'stop every gateway, remove the stale pid file and start one gateway');
-    const info = probes.processInfo(pid);
-    if (!info) return fail('f', 'no TCP listener', `pid ${pid} is not running or cannot be inspected`, 'start the gateway as the gateway user');
-    if (!isGatewayCmdline(info.cmdline)) return fail('f', 'no TCP listener', `pid ${pid} is not the gateway (its command line is not "agent gateway")`, 'stop whatever holds that pid and start the gateway with: agent gateway');
-    if (Number.isSafeInteger(info.uid) && info.uid !== gw) return fail('f', 'no TCP listener', `pid ${pid} runs as uid ${info.uid}, not the gateway uid ${gw}`, 'start the gateway under the gateway user');
+    const { pid, info, problem } = gatewayProcessProblem({ answering, filePid, getInfo: (p) => probes.processInfo(p), gw });
+    if (problem) return fail('f', 'no TCP listener', problem.why, problem.fix);
     let listenRefusal = null; // this check's own refusal reason, by value
     const l = await probes.tcpListeners(info, { gatewayUid: gw, onRefusal: (m) => { listenRefusal = m; } });
-    if (l === null || l === undefined) return fail('f', 'no TCP listener', `cannot inspect the gateway process\'s sockets as this user${listenRefusal ? ` (${listenRefusal})` : ''}`, 'on Linux read /proc needs no help; on macOS run only this check as root: sudo agent doctor --only f');
+    if (l === null || l === undefined) {
+      // macOS: this user cannot see another user's sockets. A fresh statement written by root for this exact process may stand in (attest.js); anything less is today's FAIL.
+      const via = platform === 'darwin' && probes.uid() !== 0 ? tryAttestation(pid, pinged?.ok ? pinged.reply.instance_id : null) : null;
+      if (via?.ok) {
+        const age = Math.floor(via.ageMs / 1000); const left = Math.max(0, Math.floor(via.remainingMs / 1000));
+        notes.push(`(f) passed through a root attestation written ${age} s ago, not by a scan of this user; it covers pid ${pid} until it expires in ${left} s`);
+        return { ...pass('f', 'no TCP listener', `${age} s old, pid ${pid} start ${via.doc.gateway_start}; checked by root, not by this user; expires in ${left} s`), via: 'attestation' };
+      }
+      if (via) notes.push(`(f) attestation not used: ${via.reason}`);
+      return fail('f', 'no TCP listener', `cannot inspect the gateway process\'s sockets as this user${listenRefusal ? ` (${listenRefusal})` : ''}`, 'on Linux read /proc needs no help; on macOS run only this check as root: sudo agent doctor --only f');
+    }
     if (l.length) return fail('f', 'no TCP listener', `gateway listens on TCP: ${l.join(', ').slice(0, 100)}`, 'stop the gateway; it must listen only on its Unix socket');
     return pass('f', 'no TCP listener', `verified pid ${pid} is the gateway; it has no TCP listening socket`);
   }, 'check listeners by hand (lsof -nP -iTCP -sTCP:LISTEN, or ss -ltnp)');
@@ -270,7 +284,7 @@ export async function runDoctor({ home = agentHome(), probes, priceFile = DEFAUL
 export const EGRESS_LINE = 'egress: not checked (host firewall, see docs/DEPLOY-egress.md)';
 
 export function formatDoctor({ ok, checks, partial = null, notes = [] }) {
-  const lines = checks.map((c) => `${c.ok ? 'PASS' : 'FAIL'} (${c.id}) ${c.name}: ${c.why}${c.ok ? '' : `\n       fix: ${c.fix}`}`);
+  const lines = checks.map((c) => `${c.ok ? (c.via === 'attestation' ? 'PASS via attestation' : 'PASS') : 'FAIL'} (${c.id}) ${c.name}: ${c.why}${c.ok ? '' : `\n       fix: ${c.fix}`}`);
   for (const n of notes) lines.push('', `NOTE: ${n}`);
   const failedN = checks.filter((c) => !c.ok).length;
   lines.push('', EGRESS_LINE); // information only: it never affects `ok` or the exit code
