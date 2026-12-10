@@ -176,3 +176,15 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
     } finally { if (child.exitCode === null) child.kill('SIGKILL'); }
   });
 }
+
+// ---- usage:{include:true} only for OpenRouter ----
+test('callProvider sends usage:{include:true} only to OpenRouter; other providers get a plain body', async () => {
+  const bodies = [];
+  const send = async (url, opts) => { bodies.push(JSON.parse(opts.body)); return new Response(JSON.stringify({ choices: [{ message: { content: 'x' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }), { status: 200 }); };
+  const orCfg = { providers: { or: { base_url: 'https://openrouter.ai/api/v1' } } };
+  const grCfg = { providers: { gr: { base_url: 'https://api.groq.com/openai/v1' } } };
+  await callProvider({ config: orCfg, credentials: creds, provider: 'or', model: 'm', messages: msgs, maxTokens: 10, send });
+  await callProvider({ config: grCfg, credentials: creds, provider: 'gr', model: 'm', messages: msgs, maxTokens: 10, send });
+  assert.deepEqual(bodies[0].usage, { include: true });
+  assert.equal('usage' in bodies[1], false);
+});

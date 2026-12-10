@@ -34,7 +34,12 @@ export async function callProvider({ config, credentials, provider, model, messa
   if (!p) throw new ProxyError('provider', 'unknown provider; refusing');
   const key = credentials.get(provider);
   if (!key) throw new ProxyError('credential', 'no credential for this provider; refusing');
-  const body = { model, messages, max_tokens: maxTokens, usage: { include: true }, ...(temperature !== undefined ? { temperature } : {}) };
+  // `usage: { include: true }` is an OpenRouter extension (it adds a reported cost to the usage object the response carries);
+  // other OpenAI-compatible providers' chat completions endpoints can refuse an unrecognized top-level field, so it is sent
+  // only to OpenRouter. Every provider already returns the standard usage object (prompt_tokens, completion_tokens) without it,
+  // which is enough for the meter to compute cost from the price table (grant/meter.js settle()), so nothing is lost elsewhere.
+  const isOpenRouter = /(^|\.)openrouter\.ai$/.test(new URL(p.base_url).hostname);
+  const body = { model, messages, max_tokens: maxTokens, ...(isOpenRouter ? { usage: { include: true } } : {}), ...(temperature !== undefined ? { temperature } : {}) };
   let res; let text;
   try {
     res = await send(`${p.base_url}/chat/completions`, {
