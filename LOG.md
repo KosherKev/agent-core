@@ -1541,3 +1541,20 @@ That the host will actually pass the right `vocabulary` and `builtins` (the gate
 - Not built here (proof thread's work per the spec): the refresher LaunchDaemon, its plist,
   install/uninstall scripts, newsyslog entry, and every servermac proof P0 to P14.
 - Status: ready for review. High tier, every file locked; Kevin merges by hand.
+
+## Gateway proxy: usage:{include:true} only for OpenRouter, 2026-12-10
+- Base: main 96c4d19. Branch fix-proxy-usage-field.
+- Found during the first real M2 run: switching the builder's provider from xai to groq
+  failed the first model call with HTTP 400 (provider_rejected). src/gateway/proxy.js sent
+  `usage: { include: true }` (an OpenRouter-only extension that adds a reported cost to the
+  usage object) on every call regardless of provider; xai appears to ignore the unknown field.
+  This is the likely cause of the groq 400, not yet confirmed directly against Groq (the
+  gateway keeps only the status code, not the provider's error text).
+- Fix: the field is now sent only when the provider's base_url host is openrouter.ai.
+  Every OpenAI-compatible provider already returns the standard usage object
+  (prompt_tokens, completion_tokens) without it, which grant/meter.js settle() already
+  falls back to for cost when usage.cost is absent, so metering is unaffected for every
+  other provider. (Verify the meter fallback when reviewing.)
+- Files: src/gateway/proxy.js, test/gateway-hardening.test.js (new test), LOG.md.
+- Next: after merge and install, retry the groq run to confirm the 400 is gone.
+- Status: ready for review. High tier (src/gateway/ locked), Kevin merges by hand.
