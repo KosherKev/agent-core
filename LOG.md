@@ -1558,3 +1558,24 @@ That the host will actually pass the right `vocabulary` and `builtins` (the gate
 - Files: src/gateway/proxy.js, test/gateway-hardening.test.js (new test), LOG.md.
 - Next: after merge and install, retry the groq run to confirm the 400 is gone.
 - Status: ready for review. High tier (src/gateway/ locked), Kevin merges by hand.
+
+## Gateway: provider refusal detail in provider_rejected, 2026-12-11
+- Base: main 863f4ca (after the usage:{include:true} fix, PR 92). Branch gateway-provider-refusal-detail.
+- Found diagnosing the groq builder switch: a provider refusal (HTTP 400 with a JSON error
+  body) surfaced only as "provider rejected the request (HTTP 400)", with no detail, so finding
+  the cause needed a live round trip. The cause was groq's `tool_use_failed`: gpt-oss-120b
+  emitted a native tool call when no tools were declared.
+- Fix: src/gateway/api.js appends the provider's own error message in parentheses to the
+  provider_rejected message. It reads `json.error.message`, a string `json.error`, or the raw
+  text kept for a non-JSON body; the text is cleaned to printable ASCII with newlines turned
+  into spaces and capped at 200 characters. The error code and the returned shape are
+  unchanged. A configured provider secret is still stripped by the existing
+  redactDeep(..., redact) pass every response goes through; a new test plants one to check.
+- Tests: test/gateway-api.test.js, one new test (plain string error; planted secret with
+  control characters and newlines; long text capped) and one added assertion on the existing
+  provider-rejection test. Run: test/gateway-api.test.js 16 of 16 pass. Dropping the detail
+  from the message makes 2 tests fail. test/gateway-doctor.test.js has one failing test
+  (real handshake) that fails the same way on unmodified main on this Mac.
+- Not run: the full suite (it hung locally on the gateway-server and gateway-shutdown tests, so
+  CI is the full check).
+- Status: ready for review. High tier (src/gateway/ locked), Kevin merges by hand.

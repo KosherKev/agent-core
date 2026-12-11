@@ -144,12 +144,38 @@ test('reserve, settle and release go through the grant meter and ledger; a runne
   } finally { await s.close(); }
 });
 
+test('provider rejection detail: a string error, a long or odd one is capped and cleaned, and any configured secret is still stripped', async () => {
+  const s1 = await setup({ priceTable: PAID_TABLE, handler: () => ({ status: 400, body: { error: 'plain string error' } }) });
+  try {
+    await open(s1.api);
+    const r = await call(s1.api, 'modelCall', { request_id: rid(), run_id: 'run-1', provider: 'mockprov', model: 'paid/model', messages: msgs, max_tokens: 100 });
+    assert.match(r.error.message, /\(plain string error\)$/);
+  } finally { await s1.close(); }
+  const dirty = `short msg with ${FAKE_KEY} and \n\r line two \u0007 bell`;
+  const s2 = await setup({ priceTable: PAID_TABLE, handler: () => ({ status: 400, body: { error: { message: dirty } } }) });
+  try {
+    await open(s2.api);
+    const r = await call(s2.api, 'modelCall', { request_id: rid(), run_id: 'run-1', provider: 'mockprov', model: 'paid/model', messages: msgs, max_tokens: 100 });
+    assert.ok(!r.error.message.includes(FAKE_KEY), 'the credential is redacted out like every other response field');
+    assert.ok(!/[\r\n]/.test(r.error.message) && !/[\u0000-\u0008]/.test(r.error.message), 'control characters and newlines are cleaned');
+  } finally { await s2.close(); }
+  const long = 'plain safe ascii text, no control characters, repeated. '.repeat(20);
+  const s3 = await setup({ priceTable: PAID_TABLE, handler: () => ({ status: 400, body: { error: { message: long } } }) });
+  try {
+    await open(s3.api);
+    const r = await call(s3.api, 'modelCall', { request_id: rid(), run_id: 'run-1', provider: 'mockprov', model: 'paid/model', messages: msgs, max_tokens: 100 });
+    const detail = /\(([^()]*)\)$/.exec(r.error.message)?.[1] ?? '';
+    assert.ok(detail.length <= 200 && detail.length < long.length, 'the provider text is capped, not echoed in full');
+  } finally { await s3.close(); }
+});
+
 test('provider rejection releases the reservation; a network failure settles at worst case', async () => {
   const s = await setup({ priceTable: PAID_TABLE, handler: () => ({ status: 500, body: { error: { message: 'boom' } } }) });
   try {
     await open(s.api);
     const r = await call(s.api, 'modelCall', { request_id: rid(), run_id: 'run-1', provider: 'mockprov', model: 'paid/model', messages: msgs, max_tokens: 100 });
     assert.equal(r.error.code, 'provider_rejected');
+    assert.match(r.error.message, /\(boom\)$/, 'the provider\'s own error message is captured so a human can see why');
     assert.equal(r.budget.settled_micro, 0); assert.equal(r.budget.reserved_micro, 0);
   } finally { await s.close(); }
   const down = tempHome({ baseUrl: 'http://127.0.0.1:1/v1' });
