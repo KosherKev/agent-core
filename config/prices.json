@@ -8,6 +8,10 @@
     "xai|grok-4.3": {
       "input_micro_per_mtok": 1250000,
       "output_micro_per_mtok": 2500000
+    },
+    "openrouter|openai/gpt-4o-mini": {
+      "input_micro_per_mtok": 150000,
+      "output_micro_per_mtok": 600000
     }
   }
 }
