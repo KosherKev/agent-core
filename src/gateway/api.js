@@ -25,6 +25,14 @@ class RequestError extends Error { constructor(code, message) { super(message); 
 const bad = (m) => new RequestError('invalid_request', m);
 const RUN_ID = /^[A-Za-z0-9._:-]{1,100}$/;
 const REQUEST_ID = RUN_ID;
+// A safe, capped slice of what the provider said when it refused a call, so a human reading a run report learns why without a live round
+// trip (diagnosing a groq refusal took hours because nothing captured the body). Any secret is still stripped later by the existing
+// redactDeep(..., redact) every response already goes through; this only bounds shape and size.
+const sanitizeProviderText = (s) => String(s).replace(/[\r\n]+/g, ' ').replace(/[^\x20-\x7e]/g, '?').slice(0, 200);
+const providerErrorDetail = (out) => {
+  const m = out.json?.error?.message ?? (typeof out.json?.error === 'string' ? out.json.error : undefined) ?? out.text;
+  return typeof m === 'string' && m.length ? ` (${sanitizeProviderText(m)})` : '';
+};
 const MAX_MESSAGES = 512;
 
 function pick(o, keys) { const out = {}; for (const k of keys) if (o && o[k] !== undefined) out[k] = o[k]; return out; }
@@ -129,7 +137,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
     r.reservations.delete(res.id);
     runs.setModel(p.run_id, p.provider, p.model);
     if (out.networkError) { r.meter.settle(res, null); throw new RequestError('provider_error', 'provider request failed; the reservation was settled at worst case'); }
-    if (!out.ok) { r.meter.release(res, `http ${out.status}`); throw new RequestError('provider_rejected', `provider rejected the request (HTTP ${out.status})`); }
+    if (!out.ok) { r.meter.release(res, `http ${out.status}`); throw new RequestError('provider_rejected', `provider rejected the request (HTTP ${out.status})${providerErrorDetail(out)}`); }
     const cost = r.meter.settle(res, out.json?.usage);
     const choice = out.json?.choices?.[0];
     if (!choice || typeof choice !== 'object') throw new RequestError('bad_response', 'provider response has no choices (the call was settled)');
