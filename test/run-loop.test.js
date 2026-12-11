@@ -187,6 +187,59 @@ test('T12 CI pending: at most 6 requestMerge calls then ci_timeout; a non-CI fai
   await z.done();
 });
 
+test('T12b a failed or empty pull request lookup is asked again like pending CI; real PR problems stop after one call', async () => {
+  const noPr = decisionWith({ pr: 'no_open_pr', up_to_date: 'no_pr', checks: 'not_completed: tests' });
+  const w = await world({ requestMerge: [noPr, goodDecision()] });
+  const r = await w.run({ sleep: async () => {} });
+  assert.equal(r.exit, EXIT.OK);
+  assert.equal(w.gw.count('requestMerge'), 2);
+  assert.equal(r.report.decisions.length, 2);
+  assert.equal(r.report.final_decision, 1);
+  await w.done();
+  const gh = decisionWith({ pr: 'pulls_http_502', up_to_date: 'no_pr', checks: 'not_completed: tests' });
+  const x = await world({ requestMerge: [gh, gh, goodDecision()] });
+  const r2 = await x.run({ sleep: async () => {} });
+  assert.equal(r2.exit, EXIT.OK);
+  assert.equal(x.gw.count('requestMerge'), 3);
+  await x.done();
+  const always = await world({ requestMerge: decisionWith({ pr: 'no_open_pr', up_to_date: 'no_pr', checks: 'not_completed: tests' }) });
+  const r3 = await always.run({ sleep: async () => {} });
+  assert.equal(r3.exit, EXIT.FAILED);
+  assert.equal(r3.report.stop.code, 'ci_timeout');
+  assert.match(r3.report.stop.detail, /pull request lookup/);
+  assert.equal(always.gw.count('requestMerge'), 6);
+  await always.done();
+  for (const bad of ['more_than_one_open_pr', 'draft_or_unknown', 'head_sha_differs_from_the_pushed_head', 'base_is_not_the_default_branch', 'head_repo_differs_or_unknown', 'head_branch_differs', 'draft_or_unknown, head_sha_differs_from_the_pushed_head', 'no_open_pr, head_sha_differs_from_the_pushed_head']) {
+    const y = await world({ requestMerge: decisionWith({ pr: bad, up_to_date: 'no_pr', checks: 'not_completed: tests' }) });
+    const r4 = await y.run({ sleep: async () => {} });
+    assert.equal(r4.exit, EXIT.FAILED, bad);
+    assert.equal(r4.report.stop.code, 'not_eligible', bad);
+    assert.equal(y.gw.count('requestMerge'), 1, bad);
+    await y.done();
+  }
+  // a pr failure alone with other real failures is still final
+  const z = await world({ requestMerge: decisionWith({ pr: 'no_open_pr', up_to_date: 'no_pr', checks: 'not_completed: tests', locked_paths: 'touches a locked path' }) });
+  const r5 = await z.run({ sleep: async () => {} });
+  assert.equal(r5.report.stop.code, 'not_eligible');
+  assert.equal(z.gw.count('requestMerge'), 1);
+  await z.done();
+});
+
+test('T12c each failed check\'s detail is recorded in the run report, cleaned to one printable line', async () => {
+  const w = await world({ requestMerge: decisionWith({ pr: 'pulls_http_502\nsecond line \u00e9', up_to_date: 'no_pr', checks: 'x'.repeat(500) }) });
+  const r = await w.run({ sleep: async () => {} });
+  const d = r.report.decisions[0];
+  assert.deepEqual(d.failing, ['pr', 'up_to_date', 'checks']);
+  assert.equal(d.failing_detail.length, 3);
+  assert.equal(d.failing_detail[0].name, 'pr');
+  assert.equal(d.failing_detail[0].detail, 'pulls_http_502 second line ?');
+  assert.equal(d.failing_detail[2].detail.length, 160);
+  const text = readFileSync(r.files.text, 'utf8');
+  assert.match(text, /\n {2}- pr: pulls_http_502 second line \?\n/);
+  assert.match(text, /\n {2}- up_to_date: no_pr\n/);
+  await w.done();
+});
+
 test('T17 two runs in a row: two reports, two endRun(ok), nothing shared', async () => {
   const env = makeEnv();
   const a = newTask(env, 'first-task'); const b = newTask(env, 'second-task');

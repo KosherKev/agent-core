@@ -14,6 +14,22 @@ const GRANT_CODES = new Set(['budget', 'tool_calls', 'grant_expired', 'grant_rev
 const LOST_CODES = new Set(['run_not_open', 'request_outcome_unknown']);
 const NO_RETRY_REVIEW = new Set(['overseer_cap_reached', 'same_vendor', 'runner_vendor_unknown', 'no_price', 'overseer_not_configured', 'credential']);
 const CI_PENDING = /^(not_completed:|required_check_missing_or_not_successful:)/;
+// A pull request lookup that failed or came back empty is retried like pending CI: `no_open_pr` and the `pulls_*` / `pr_*` GitHub errors
+// can be a lagging or failed read, not a real problem. Real ones (more_than_one_open_pr, draft_or_unknown, a base, repo or head mismatch) stay terminal.
+const PR_TRANSIENT = /^(no_open_pr|pulls_|pr_)/;
+const detailText = (c) => String(c?.detail ?? '');
+/** The failed checks of one decision, as { name, detail } with the detail cleaned to one short printable ASCII line, for the report. */
+export const failingDetails = (failing) => failing.map((c) => ({ name: String(c.name), detail: detailText(c).replace(/[\r\n]+/g, ' ').replace(/[^\x20-\x7e]/g, '?').slice(0, 160) }));
+/** True when every failing check is a reason to ask again: CI still running, or the pull request lookup failed or was empty (and what follows from it). */
+export function decisionPending(failing) {
+  const pr = failing.find((c) => c.name === 'pr');
+  const prTransient = !!pr && detailText(pr).split(', ').every((x) => PR_TRANSIENT.test(x));
+  const ci = failing.find((c) => c.name === 'checks');
+  const ciPending = !!ci && detailText(ci).split('; ').every((x) => CI_PENDING.test(x));
+  const allowed = (c) => (c.name === 'pr' && prTransient) || (c.name === 'checks' && ciPending)
+    || (c.name === 'up_to_date' && (/blocked by rules|retry/.test(detailText(c)) || (prTransient && detailText(c) === 'no_pr')));
+  return failing.length > 0 && failing.every(allowed) && (prTransient || ciPending);
+}
 
 const stamp = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, '');
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -242,7 +258,7 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
       const d = r.result ?? {};
       const checks = Array.isArray(d.checks) ? d.checks : [];
       const failing = checks.filter((c) => c && c.ok !== true);
-      rep.decisions.push({ mode: typeof d.mode === 'string' ? d.mode : 'unknown', eligible: d.eligible === true, would_merge: d.would_merge === true, failing: failing.map((c) => String(c.name)) });
+      rep.decisions.push({ mode: typeof d.mode === 'string' ? d.mode : 'unknown', eligible: d.eligible === true, would_merge: d.would_merge === true, failing: failing.map((c) => String(c.name)), failing_detail: failingDetails(failing) });
       rep.final_decision = rep.decisions.length - 1;
       if (d.mode === 'live' || d.merge !== undefined) {
         gone = true; rep.live_mode_seen = true;
@@ -251,10 +267,9 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
         return result(unclear ? EXIT.UNKNOWN : EXIT.LIVE, 'failed', { code: 'live_mode_seen', detail: 'a decision reported live mode; the loop stopped' });
       }
       if (d.eligible === true && checks.length === 7 && failing.length === 0) return end(EXIT.OK, 'ok', null, { endOutcome: 'ok' });
-      const pending = failing.length > 0 && failing.every((c) => c.name === 'checks' || (c.name === 'up_to_date' && /blocked by rules|retry/.test(String(c.detail)))) && failing.some((c) => c.name === 'checks')
-        && String(failing.find((c) => c.name === 'checks').detail).split('; ').every((x) => CI_PENDING.test(x));
+      const pending = decisionPending(failing);
       if (!pending) return end(EXIT.FAILED, 'failed', { code: 'not_eligible', detail: `failing checks: ${failing.map((c) => c.name).join(', ') || 'none'}` }, { endOutcome: 'failed' });
-      if (k === config.ci_max_decisions) return end(EXIT.FAILED, 'failed', { code: 'ci_timeout', detail: 'the required checks did not finish in time' }, { endOutcome: 'failed' });
+      if (k === config.ci_max_decisions) return end(EXIT.FAILED, 'failed', { code: 'ci_timeout', detail: failing.some((c) => c.name === 'pr') ? 'the pull request lookup did not succeed in time' : 'the required checks did not finish in time' }, { endOutcome: 'failed' });
       await sleep(config.ci_poll_s * 1000);
     }
     return end(EXIT.FAILED, 'failed', { code: 'ci_timeout', detail: 'no decision' }, { endOutcome: 'failed' });

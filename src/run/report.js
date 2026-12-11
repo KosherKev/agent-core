@@ -38,7 +38,10 @@ export function reportText(r) {
   if (r.head_sha) L.push(`head: ${r.head_sha}`);
   if (r.review) L.push(`review: ${r.review.verdict} (${(r.review.reasons ?? []).length} reasons)`);
   for (const x of r.review?.reasons ?? []) L.push(`  - ${x}`);
-  r.decisions.forEach((d, i) => L.push(`decision ${i + 1}${i === r.final_decision ? ' (final)' : ''}: mode ${d.mode} eligible ${d.eligible} would_merge ${d.would_merge} failing: ${d.failing.join(',') || 'none'}`));
+  r.decisions.forEach((d, i) => {
+    L.push(`decision ${i + 1}${i === r.final_decision ? ' (final)' : ''}: mode ${d.mode} eligible ${d.eligible} would_merge ${d.would_merge} failing: ${d.failing.join(',') || 'none'}`);
+    for (const f of d.failing_detail ?? []) L.push(`  - ${f.name}: ${f.detail}`);
+  });
   L.push(`gateway calls: ${r.calls.map((c) => `${c.method}${c.code ? `:${c.code}` : ''}`).join(' ')}`);
   if (r.journal_errors) L.push(`journal write failures: ${r.journal_errors}`);
   for (const n of r.notes ?? []) L.push(`note: ${n}`);
