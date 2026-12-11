@@ -39,3 +39,12 @@ test('the text report opens with LIVE MODE SEEN only when live mode was seen, an
   assert.ok(reportText({ ...base, live_mode_seen: true }).startsWith('LIVE MODE SEEN'));
   assert.match(reportText(base), /decision 1 \(final\)/);
 });
+
+test('the text report lists each failed check with its detail under its decision, and old decisions without details still print', () => {
+  const base = { run_id: 'r', task_id: 't', outcome: 'failed', exit: 1, calls: [{ method: 'ping' }], final_decision: 0, notes: [] };
+  const withDetail = reportText({ ...base, decisions: [{ mode: 'dry_run', eligible: false, would_merge: false, failing: ['pr'], failing_detail: [{ name: 'pr', detail: 'no_open_pr' }] }] });
+  assert.match(withDetail, /failing: pr\n {2}- pr: no_open_pr\n/);
+  const without = reportText({ ...base, decisions: [{ mode: 'dry_run', eligible: false, would_merge: false, failing: ['pr'] }] });
+  assert.match(without, /failing: pr\n/);
+  assert.ok(!without.includes('  - '));
+});

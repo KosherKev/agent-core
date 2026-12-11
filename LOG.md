@@ -1,5 +1,13 @@
 # LOG
 
+## Run loop: ask again when the pull request lookup fails; failed-check details in the run report, 2026-12-11
+- Base: `main` at `f8f63c5`, branch `run-loop-repoll-pr-lookup`. Files touched: `src/run/loop.js`, `src/run/report.js`, `test/run-loop.test.js`, `test/run-report.test.js`, `LOG.md`. Nothing under `src/gateway/` or `config/`.
+- Motivating case: run `run-m2-first-dry-run-3-20261211T071240` made one `requestMerge` call, got `failing: pr, up_to_date, checks` with no PR number, and ended `not_eligible` although the PR was clean with all checks green minutes later. `merge:report` shows `PR -`, meaning the gateway's own PR lookup (`gatherFacts`, `src/gateway/merge.js`) found no PR or failed; `locked_paths` and `risk_tier` passed, so the other GitHub reads worked. The cause (an empty list or a one-off error) is not proven; the decision log has it.
+- Change 1: `decisionPending()` in `loop.js` now also treats `pr` failing with `no_open_pr` or `pulls_*` / `pr_*` (plus the `up_to_date: no_pr` that follows) as a reason to ask again, with the same wait, poll and 6-decision limit as pending CI. `more_than_one_open_pr`, `draft_or_unknown`, base, repo, head branch and head sha mismatches, and any other failing check stay final. After 6 tries with a missing PR the stop is `ci_timeout` with a detail naming the pull request lookup.
+- Change 2: each decision in the run report now has `failing_detail` (`{ name, detail }`, detail cut to 160 printable ASCII characters on one line), and the text report prints `  - <name>: <detail>` under the decision. `merge:report` is gateway code and is not changed.
+- Tests: `T12b` (retry on `no_open_pr` and `pulls_http_502`, ends exit 0 on the later good decision; 6 tries then `ci_timeout`; 8 real-problem details stay at 1 call; a `pr` failure with another real failure stays final), `T12c` (details recorded and cleaned), one report test. All of `run-loop`, `run-report`, `run-fake-gateway`, `run-gaps` pass; on the old `loop.js` and `report.js` T12b and T12c fail.
+- Not done: the gateway still shows no `pr` detail in `merge:report`; a PR-by-number fallback in `gatherFacts` is a locked-file change and is left for a decision.
+
 ## Agent run loop: three test gaps closed (tests only), 2026-12-07
 - Base: branch `task/agent-run-loop` at `cdb4b97`; commits added on top, no rebase.
 - Files touched: `test/run-gaps.test.js` (new), `LOG.md`. No change under `src/`.
