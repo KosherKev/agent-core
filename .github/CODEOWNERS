@@ -61,3 +61,9 @@
 /test/knowledge-scratch-pin.test.js @KosherKev
 /src/capability-v2.js @KosherKev
 /test/gateway-mcphost.test.js @KosherKev
+/deploy/ @KosherKev
+/test/gateway-capability.test.js @KosherKev
+/test/gateway-capability-grants.test.js @KosherKev
+/test/ledger-capability.test.js @KosherKev
+/test/capability-v2-functions.test.js @KosherKev
+/test/capability-v2-schemas.test.js @KosherKev
