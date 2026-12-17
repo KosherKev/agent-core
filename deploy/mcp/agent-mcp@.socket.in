@@ -1,0 +1,16 @@
+# agent-core MCP host: listening socket for server @ID@. A template: install-server.sh renders it to
+# /etc/systemd/system/agent-mcp-@ID@.socket. Root owns the socket; only the gateway's group (agentgw-mcp) may connect.
+# The directory /run/agent-mcp/@ID@ is made by tmpfiles (root:agentgw-mcp 0750) so a server uid cannot replace its socket.
+[Unit]
+Description=agent-core MCP socket (@ID@)
+
+[Socket]
+ListenStream=/run/agent-mcp/@ID@/mcp.sock
+SocketUser=root
+SocketGroup=agentgw-mcp
+SocketMode=0660
+DirectoryMode=0750
+Accept=no
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,12 @@
+# agent-core MCP host: egress check for one server uid (%i). Installed as a template by install-server.sh.
+# Runs as root in the host's own network namespace, on purpose with no sandbox: it must read the host's iptables rules.
+# Exit 0 only if the IPv4 and IPv6 owner REJECT rules for the uid exist; each server unit Requires= and is After= this unit.
+[Unit]
+Description=agent-core MCP egress check (uid %i)
+# No start limit on the check itself: a refused start stays exit-code (not start-limit-hit), and the socket's own
+# trigger limit still stops the retries.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/opt/agent-mcp/bin/egress-check.sh %i
