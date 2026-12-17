@@ -25,7 +25,7 @@ import { request } from './client.js';
 import { DEFAULT_PRICE_FILE } from '../grant/index.js';
 import { makeRedactor } from './credentials.js';
 import { createApprovedGrants, approveGrant, preflightApprove, listApproved, revokeGrant, MAX_GRANT_FILE_BYTES, readSpecSource, storedSpecInfo, writeSpec, orphanSpecs, removeSpec } from './grants.js';
-import { validateGrant } from '../validators.js';
+import { validateAnyGrant } from '../validators.js';
 import { loadRiskTable } from './risk.js';
 import { createOverseerSpend } from './overseer.js';
 import { createGithubClient } from './github.js';
@@ -278,12 +278,12 @@ async function grantCommand(args, { home, io, deps }) {
     if (!st.isFile() || st.size > MAX_GRANT_FILE_BYTES) return fail('the grant file must be a regular file of at most 64 KiB');
     grant = JSON.parse((deps.readGrantFile ?? ((p) => readFileSync(p, 'utf8')))(rest[0]));
   } catch { return fail('cannot read the grant file as JSON'); }
-  const v = validateGrant(grant);
+  const v = validateAnyGrant(grant);
   if (!v.valid) return fail(`the grant is invalid: ${v.errors.join('; ').slice(0, 200)}`);
   const pre = preflightApprove({ dir, grant, now }, gd);
   if (!pre.ok) return fail(`refusing: ${pre.reason}`);
   const b = grant.budget ?? {}; const sc = grant.scope ?? {};
-  io.out([`task_id:        ${grant.task_id}`, `repos:          ${(sc.repos ?? []).join(', ')}`, `paths:          ${(sc.paths ?? []).join(', ')}`, `max_usd:        ${b.max_usd}`, `max_tool_calls: ${b.max_tool_calls}`, `expires_at:     ${grant.expires_at}`, `risk tiers:     ${(grant.allowed_risk_tiers ?? []).join(', ')}`, `hash:           ${pre.hash}`].join('\n'));
+  io.out([`task_id:        ${grant.task_id}`, `repos:          ${(sc.repos ?? []).join(', ')}`, `paths:          ${(sc.paths ?? []).join(', ')}`, `max_usd:        ${b.max_usd}`, `max_tool_calls: ${b.max_tool_calls}`, `expires_at:     ${grant.expires_at}`, `risk tiers:     ${(grant.allowed_risk_tiers ?? []).join(', ')}`, ...(grant.schema_version === '2' ? [`capabilities:   ${grant.capabilities.length ? grant.capabilities.map((c) => `${c.name} (max ${c.max_calls} calls, hash ${c.definition_hash.slice(0, 12)})`).join(', ') : 'none'}`] : []), `hash:           ${pre.hash}`].join('\n'));
   const old = spec ? storedSpecInfo(dir, pre.hash, { stat: gd.stat }) : null;
   const specChanges = spec && (!old || old.sha256 !== spec.sha256);
   if (spec) io.out(`spec:           ${spec.bytes} bytes, sha256 ${spec.sha256.slice(0, 16)}`);

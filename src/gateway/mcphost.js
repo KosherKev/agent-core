@@ -1,11 +1,12 @@
-// MCP host client (build spec PR A). INERT: nothing in the gateway calls this yet; PR B wires call_capability to it.
+// MCP host client (build spec PR A). The gateway's call_capability method (api.js, PR B) is its one caller.
 //
 // One call = one fresh MCP session over the server's root-owned Unix socket:
 //   trust check -> connect -> initialize (pinned protocol, empty client capabilities) -> notifications/initialized
 //   -> tools/list -> definitionHash compare -> tools/call -> close.
 // Closing makes the socket-activated shim end the server, so no state carries from one call to the next.
 //
-// The module writes nothing (no ledger, no log file). It returns what happened, and PR B decides what to record.
+// The module writes nothing (no ledger, no log file). It returns what happened, and call_capability decides what to record;
+// its optional `beforeCall` runs after the drift check and before tools/call, so the reservation is made on a checked session.
 // Node has no SO_PEERCRED, so the file check in checkSocketTrust is the whole defence against a fake socket; it runs
 // before EVERY connect, including each busy retry, and refuses before a single byte is sent.
 
@@ -118,6 +119,8 @@ function lineReader(sock, { lineCap, totalCap, deadlineMs }) {
       }
     },
     get total() { return total; },
+    get failed() { return failure; },
+    get ended() { return ended; },
     stop() { clearTimeout(timer); },
   };
 }
@@ -208,6 +211,14 @@ async function session({ sock, a, deadlineMs, onServerRequest, meter }) {
     try { liveHash = definitionHash(def); } catch { liveHash = null; }
     if (liveHash === null || liveHash !== a.pinnedHash) return { ok: false, code: 'capability_drift', detail: 'hash_changed', liveHash, sent };
 
+    // The caller's last word before the call is sent (call_capability reserves the call durably here). Anything but `true`
+    // ends the session with nothing sent. A session the deadline or the server cut while it waited is server_error, still unsent.
+    if (a.beforeCall) {
+      let go = false;
+      try { go = (await a.beforeCall({ liveHash })) === true; } catch { go = false; }
+      if (!go) return { ok: false, code: 'call_aborted', liveHash, sent };
+      if (sock.destroyed || rd.failed !== null || rd.ended) return bad(rd.failed ?? 'closed');
+    }
     const callId = nextId++;
     sent = true;
     send({ jsonrpc: '2.0', id: callId, method: 'tools/call', params: { name: a.tool, arguments: a.arguments } });
@@ -233,7 +244,7 @@ async function session({ sock, a, deadlineMs, onServerRequest, meter }) {
 // Check call arguments; returns [args] or [null, detail]. Never echoes values.
 function checkArgs(o) {
   if (!isPlain(o)) return [null, 'options'];
-  const { protocolVersion, tool, pinnedHash, timeoutMs, maxResultBytes, onServerRequest } = o;
+  const { protocolVersion, tool, pinnedHash, timeoutMs, maxResultBytes, onServerRequest, beforeCall } = o;
   const args = o.arguments === undefined ? {} : o.arguments;
   if (typeof protocolVersion !== 'string' || !PROTOCOL.test(protocolVersion)) return [null, 'protocolVersion'];
   if (typeof tool !== 'string' || tool.length === 0 || tool.length > 128) return [null, 'tool'];
@@ -242,7 +253,8 @@ function checkArgs(o) {
   if (!intIn(timeoutMs, TIMEOUT_MS)) return [null, 'timeoutMs'];
   if (!intIn(maxResultBytes, MAX_RESULT_BYTES)) return [null, 'maxResultBytes'];
   if (onServerRequest !== undefined && typeof onServerRequest !== 'function') return [null, 'onServerRequest'];
-  return [{ protocolVersion, tool, arguments: args, pinnedHash, timeoutMs, maxResultBytes, onServerRequest }];
+  if (beforeCall !== undefined && typeof beforeCall !== 'function') return [null, 'beforeCall'];
+  return [{ protocolVersion, tool, arguments: args, pinnedHash, timeoutMs, maxResultBytes, onServerRequest, beforeCall }];
 }
 
 /**

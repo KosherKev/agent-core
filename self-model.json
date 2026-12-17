@@ -68,6 +68,10 @@
       "path": "src/gateway/attest.js"
     },
     {
+      "name": "gateway/capability",
+      "path": "src/gateway/capability.js"
+    },
+    {
       "name": "gateway/cli",
       "path": "src/gateway/cli.js"
     },

@@ -1,6 +1,9 @@
 import { createMeter, GrantError, priceFor, callCost } from '../grant/index.js';
 import { LedgerError } from '../ledger/index.js';
-import { validateGrant } from '../validators.js';
+import { validateAnyGrant } from '../validators.js';
+import { checkCapabilityAllowed, loadScopeVocabulary, canonicalJson as capCanonicalJson } from '../capability-v2.js';
+import { createMcpHost } from './mcphost.js';
+import { readManifest, readJsonFile, createSchemaChecker, appendAlert, sanitize, sha256hex, MAX_ARGUMENT_BYTES, MAX_KEPT_RESULT_BYTES } from './capability.js';
 import { priceKey } from './prices.js';
 import { callProvider, ProxyError } from './proxy.js';
 import { makeRedactor, redactDeep } from './credentials.js';
@@ -19,7 +22,7 @@ import { buildMessages, parseVerdict, reasonShape, diffText, runnerProviders, re
 
 export const GATEWAY_VERSION = 'm1a.1';
 export const NOT_IMPLEMENTED = 'not implemented in M1a';
-export const METHODS = Object.freeze(['ping', 'openRun', 'endRun', 'reserve', 'settle', 'release', 'modelCall', 'journalAppend', 'journalRead', 'pushBranch', 'openPullRequest', 'requestMerge', 'requestReview']);
+export const METHODS = Object.freeze(['ping', 'openRun', 'endRun', 'reserve', 'settle', 'release', 'modelCall', 'call_capability', 'journalAppend', 'journalRead', 'pushBranch', 'openPullRequest', 'requestMerge', 'requestReview']);
 
 class RequestError extends Error { constructor(code, message) { super(message); this.name = 'RequestError'; this.code = code; } }
 const bad = (m) => new RequestError('invalid_request', m);
@@ -34,6 +37,11 @@ const providerErrorDetail = (out) => {
   return typeof m === 'string' && m.length ? ` (${sanitizeProviderText(m)})` : '';
 };
 const MAX_MESSAGES = 512;
+// call_capability (build spec PR B 4.4): exactly these params; a capability is `<server_id>.<tool>` as a grant v2 lists an MCP tool.
+const CAP_PARAMS = Object.freeze(['run_id', 'request_id', 'capability', 'definition_hash', 'arguments']);
+const CAP_NAME = /^[a-z][a-z0-9-]{1,31}\.[A-Za-z0-9_.-]{1,128}$/;
+const HEX64 = /^[0-9a-f]{64}$/;
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
 
 function pick(o, keys) { const out = {}; for (const k of keys) if (o && o[k] !== undefined) out[k] = o[k]; return out; }
 
@@ -44,7 +52,7 @@ function pick(o, keys) { const out = {}; for (const k of keys) if (o && o[k] !==
  * `transport` is the injectable provider HTTP function (tests only; the default is the real client inside proxy.js).
  * handle(request) -> response; it never throws. Every response (ok or error) for a known run carries `budget`.
  */
-export function createGatewayApi({ config, store, runs, credentials, priceTable, now = Date.now, transport, log = () => {}, makeSink, access = 'kernel-permissions', layoutInfo = () => ({}), approvals, pusher, github, riskTable, specDeps, mono = () => process.hrtime.bigint(), mergeDeps = {}, instanceId = randomBytes(16).toString('hex'), requestCacheMax = config.request_cache_max ?? 1024 }) {
+export function createGatewayApi({ config, store, runs, credentials, priceTable, now = Date.now, transport, log = () => {}, makeSink, access = 'kernel-permissions', layoutInfo = () => ({}), approvals, pusher, github, riskTable, specDeps, mono = () => process.hrtime.bigint(), mergeDeps = {}, mcpDeps = {}, instanceId = randomBytes(16).toString('hex'), requestCacheMax = config.request_cache_max ?? 1024 }) {
   const redact = makeRedactor(credentials.secrets());
   const git = pusher ?? createPusher({ config, credentials, redact, log, now });
   const gh = github ?? createGithubClient({ config, credentials });
@@ -145,6 +153,125 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
     return { message: choice.message ?? null, finish_reason: choice.finish_reason ?? null, usage: pick(u, ['prompt_tokens', 'completion_tokens']), cost_micro: cost };
   };
 
+  // ---- call_capability (build spec PR B 4.4) ----
+  // One MCP host for this gateway (it serialises sessions per server). It is built even with mcp off; it then answers mcp_off.
+  const mcpHost = createMcpHost({ config, log: (o) => { try { log(`mcp: ${JSON.stringify(o).slice(0, 300)}`); } catch { /* logging must not change the outcome */ } }, ...mcpDeps });
+  const schemaChecker = createSchemaChecker();
+  const capParamsOk = (p) => p && Object.keys(p).every((k) => CAP_PARAMS.includes(k)) && typeof p.run_id === 'string' && RUN_ID.test(p.run_id) && typeof p.request_id === 'string' && REQUEST_ID.test(p.request_id)
+    && typeof p.capability === 'string' && CAP_NAME.test(p.capability) && typeof p.definition_hash === 'string' && HEX64.test(p.definition_hash) && isPlainObject(p.arguments);
+  /** Canonical JSON of the arguments (sorted keys, no -0, NaN or Infinity), or null when they cannot be canonicalised. */
+  const canonArgs = (args) => { try { return capCanonicalJson(args); } catch { return null; } };
+  /** The fingerprint of a call_capability request (never equal to a modelCall one, so a request_id reused across methods is a conflict). */
+  const capFp = (p, canon) => sha256hex(JSON.stringify(['call_capability', p.capability, p.definition_hash, sha256hex(canon)]));
+  const capErr = (code, message) => new RequestError(code, message);
+  const deny = (why) => capErr('capability_denied', `the capability is not allowed on this gateway (${why}); refusing`);
+  const alert = (o) => {
+    try { appendAlert(config.home, { ts: new Date(now()).toISOString(), ...o }); } catch { log('mcp alert could not be written to the alerts file'); }
+  };
+  // What a refused or failed session means for the runner. Details are fixed tokens from mcphost.js (never a path, uid or server text).
+  const SERVER_MSG = {
+    server_untrusted: 'the server socket failed the trust check; nothing was sent to it',
+    server_busy: 'the server stayed busy (another session holds it); nothing was sent to it',
+    server_protocol_mismatch: 'the server answered another MCP protocol version than the pinned one; the tool was not called',
+    server_error: 'the session with the server failed before the tool was called; nothing was executed',
+    capability_drift: 'the server now describes this tool differently from its pinned definition; the tool was not called and the capability is disabled for the rest of this run',
+    capability_input_required: 'the server asked the gateway for input (it was refused); the call ended there',
+    mcp_off: 'MCP is switched off on this gateway (no mcp section in its config)',
+  };
+  const hostErr = (h) => capErr(h.code === 'invalid_request' ? 'internal' : h.code, `${SERVER_MSG[h.code] ?? 'the call could not be made'}${typeof h.detail === 'string' && /^[a-z_]{1,40}$/.test(h.detail) ? ` (${h.detail})` : ''}`);
+
+  /**
+   * Steps 4 to 11 of call_capability for an open run whose shape and request_id were checked. `st` records how far it got:
+   * st.started (a request_start line was attempted, so an outcome line must follow), st.lid (the open ledger reservation),
+   * st.h (what the MCP host returned). Returns the wrapped result or throws a RequestError (or a GrantError from the meter).
+   */
+  const capCall = async (r, p, canon, fp, st) => {
+    const g = r.grant;
+    // 4. the grant lists this capability with this hash, and its call limit is not used up (read only; enforced again at the reservation)
+    if (g.schema_version !== '2' || !Array.isArray(g.capabilities)) throw capErr('capability_not_granted', 'the grant of this run lists no capabilities (it is not a v2 grant); refusing');
+    const listed = g.capabilities.find((c) => c.name === p.capability);
+    if (!listed) throw capErr('capability_not_granted', 'the grant of this run does not list this capability; refusing');
+    if (listed.definition_hash !== p.definition_hash) throw capErr('capability_not_granted', 'the grant of this run pins another definition hash for this capability; refusing');
+    let used;
+    try { used = store.read(g).capability_calls?.[p.capability] ?? 0; } catch { throw capErr('ledger', 'the grant ledger cannot be read; refusing (fail closed)'); }
+    if (used >= listed.max_calls) throw capErr('capability_calls_exhausted', `the grant allows ${listed.max_calls} call(s) of this capability across all runs and they are used; refusing`);
+    if (r.capDrift.has(p.capability)) throw capErr('capability_drift', 'this capability changed earlier in this run and stays disabled for the rest of it; refusing without connecting');
+    // 5. manifest, registry and vocabulary from the hand-installed files; the v2 check, then the v1 level 0 gate
+    const dot = p.capability.indexOf('.');
+    const server = p.capability.slice(0, dot); const tool = p.capability.slice(dot + 1);
+    const mf = readManifest(config.mcp.capabilities_dir, server, tool);
+    if (!mf.ok) throw deny('no usable manifest in the store');
+    const m = mf.manifest;
+    if (m.name !== p.capability || m.definition_hash !== p.definition_hash) throw deny('the stored manifest does not match the name and hash');
+    const reg = readJsonFile(config.mcp.registry_file);
+    if (!reg.ok) throw deny('the trust registry cannot be read');
+    let vocabulary;
+    try { vocabulary = loadScopeVocabulary(config.mcp.scopes_file); } catch { throw deny('the scope vocabulary cannot be read'); }
+    const v = checkCapabilityAllowed({ grant: g, manifest: m, registry: reg.value, now: new Date(now()), vocabulary, builtins: [] });
+    if (!v.allowed) {
+      const why = String(v.reason).split(':')[0];
+      if (why === 'grant_expired') throw expiredErr();
+      throw deny(why.slice(0, 40));
+    }
+    const entry = reg.value.entries.find((e) => e.server_id === server && e.pinned_commit === m.origin.pinned_commit && e.definition_hash === m.definition_hash);
+    if (m.origin.kind !== 'mcp') throw deny('origin_not_mcp');
+    if (m.effect !== 'read') throw deny('effect_not_read');
+    if (m.network?.egress !== 'none') throw deny('egress_not_none');
+    if (!Array.isArray(m.credentials) || m.credentials.length !== 0) throw deny('credentials_not_allowed');
+    if (entry?.trust_level !== 0) throw deny('trust_level_not_0');
+    // 6. arguments: size, then the pinned inputSchema (a schema that does not compile is the capability's fault, not the runner's)
+    if (Buffer.byteLength(canon, 'utf8') > MAX_ARGUMENT_BYTES) throw capErr('bad_arguments', 'the arguments are larger than 64 KiB; refusing');
+    const ac = schemaChecker.check(`in:${m.definition_hash}`, m.tool_definition.inputSchema, p.arguments);
+    if (ac.compile) throw deny('input_schema_unusable');
+    if (!ac.ok) throw capErr('bad_arguments', `the arguments do not match the tool's input schema (${ac.errors.join('; ').slice(0, 200)}); refusing`);
+    // 7 to 10: trust check, session, drift check, then the durable reservation (beforeCall), then tools/call on the same session
+    const beforeCall = async () => {
+      st.started = true;
+      try { await runs.recordRequestStart(p.run_id, p.request_id, fp); } catch { st.abort = capErr('request_start_not_durable', 'the start of this request could not be made durable on disk; the tool was not called (fail closed); use a new request_id to try again'); return false; }
+      try { st.lid = r.meter.reserveCapability(p.capability, listed.max_calls); } catch (e) { st.abort = e; return false; }
+      try { await runs.recordRequestReserved(p.run_id, p.request_id, st.lid); } catch {
+        try { r.meter.releaseCapability(st.lid); st.lid = null; } catch { /* conservative: the reservation stays counted */ }
+        st.abort = capErr('request_start_not_durable', 'the reservation of this request could not be made durable on disk; the tool was not called (fail closed); use a new request_id to try again');
+        return false;
+      }
+      return true;
+    };
+    const h = await mcpHost.call(server, {
+      protocolVersion: m.origin.protocol_version, tool, arguments: p.arguments, pinnedHash: m.definition_hash, timeoutMs: entry.timeout_ms, maxResultBytes: entry.max_result_bytes,
+      onServerRequest: () => {}, beforeCall,
+    });
+    st.h = h;
+    const busyAlert = (code) => { if (h.busyWaits?.length >= 3 || code === 'server_busy') alert({ kind: 'busy', run_id: p.run_id, capability: p.capability, busy_retries: h.busyWaits?.length ?? 0, ...(code ? { code } : {}) }); };
+    // 11. outcome
+    if (!h.ok) {
+      busyAlert(h.code);
+      if (h.code === 'call_aborted') throw st.abort ?? capErr('internal', 'the call was stopped before it was sent; refusing (fail closed)');
+      if (h.code === 'server_untrusted') alert({ kind: 'server_untrusted', run_id: p.run_id, capability: p.capability, part: h.detail });
+      if (h.code === 'capability_drift') { r.capDrift.add(p.capability); alert({ kind: 'capability_drift', run_id: p.run_id, capability: p.capability, detail: h.detail, pinned: p.definition_hash, live: h.liveHash }); }
+      if (h.code === 'capability_input_required') alert({ kind: 'capability_input_required', run_id: p.run_id, capability: p.capability, method: sanitize(h.detail ?? '').slice(0, 100), sent: h.sent === true });
+      if (!h.sent) {
+        // Nothing reached the tool. A reservation made on this session is released: both counts are refunded.
+        if (st.lid) { try { r.meter.releaseCapability(st.lid); st.lid = null; } catch { /* conservative: it stays counted */ } }
+        throw hostErr(h);
+      }
+      // Bytes of tools/call were written: the tool may have run. The reservation is kept (settled when the server asked for input).
+      if (h.code === 'capability_input_required') { r.meter.settleCapability(st.lid); st.lid = null; throw hostErr(h); }
+      throw capErr('request_outcome_unknown', `the server may have run this call, but no answer came back (${typeof h.detail === 'string' && /^[a-z_]{1,40}$/.test(h.detail) ? h.detail : 'lost'}); its reservation is kept and the call is not repeated; use a new request_id to try again`);
+    }
+    busyAlert(null);
+    // The server answered tools/call: the call was executed and stays counted.
+    r.meter.settleCapability(st.lid); st.lid = null;
+    if (h.outcome === 'rpc_error') return { untrusted: true, capability: p.capability, is_error: true, error: { code: h.error?.code ?? null, message: sanitize(h.error?.message ?? '') } };
+    const res = h.result;
+    st.resultBytes = Buffer.byteLength(JSON.stringify(res), 'utf8');
+    if (st.resultBytes > entry.max_result_bytes) throw capErr('capability_bad_output', 'the result is larger than this capability\'s max_result_bytes; nothing is returned (the call was counted)');
+    if (m.tool_definition.outputSchema !== undefined && h.outcome === 'result') {
+      const oc = res.structuredContent === undefined ? { ok: false } : schemaChecker.check(`out:${m.definition_hash}`, m.tool_definition.outputSchema, res.structuredContent);
+      if (!oc.ok) throw capErr('capability_bad_output', 'the result does not match the tool\'s output schema; nothing is returned (the call was counted)');
+    }
+    return { untrusted: true, capability: p.capability, is_error: h.outcome === 'tool_error', content: Array.isArray(res.content) ? res.content : [], ...(res.structuredContent !== undefined ? { structured_content: res.structuredContent } : {}) };
+  };
+
   const methods = {
     async ping() {
       return { result: { version: GATEWAY_VERSION, uptime_ms: Math.max(0, now() - startedAt), pid: process.pid, instance_id: instanceId, access, layout: layoutInfo() } };
@@ -152,7 +279,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
     async openRun(p) {
       if (typeof p.run_id !== 'string' || !RUN_ID.test(p.run_id)) throw bad('run_id is missing or malformed');
       if (open.has(p.run_id) || runs.exists(p.run_id)) throw new RequestError('run_exists', 'run id already used; refusing');
-      const g = validateGrant(p.grant);
+      const g = validateAnyGrant(p.grant);
       if (!g.valid) throw new RequestError('invalid_grant', `grant is invalid: ${g.errors.join('; ').slice(0, 200)}`);
       let verdict = { ok: false, reason: 'no approved-grants list is configured' };
       if (typeof approvals === 'function') { try { verdict = approvals(p.grant); } catch { verdict = { ok: false, reason: 'the approval check failed' }; } }
@@ -167,7 +294,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       if (p.provider !== undefined || p.model !== undefined) model = keyFor(p.provider, p.model);
       const meter = createMeter(p.grant, { now, priceTable, model, ledger: store.meterLedger(), runId: p.run_id, ...(makeSink ? { sink: makeSink(p.run_id) } : {}) });
       const left = Math.max(0, Date.parse(p.grant.expires_at) - now());
-      const r = { meter, reservations: new Map(), inflight: 0, grant: structuredClone(p.grant), pushing: false, merging: false, reviewing: false, merged: null, deadline_mono: mono() + BigInt(Number.isFinite(left) ? left : 0) * 1_000_000n };
+      const r = { meter, reservations: new Map(), inflight: 0, grant: structuredClone(p.grant), capDrift: new Set(), pushing: false, merging: false, reviewing: false, merged: null, deadline_mono: mono() + BigInt(Number.isFinite(left) ? left : 0) * 1_000_000n };
       open.set(p.run_id, r);
       try { await runs.start(p.run_id, { provider: p.provider, model: p.model }); } catch (e) { open.delete(p.run_id); try { meter.end('failed'); } catch { /* conservative: reservations stay counted */ } throw e instanceof DurabilityError ? new RequestError('request_start_not_durable', 'the run record could not be made durable on disk; the run was not opened (fail closed); use a new run_id to try again') : e; }
       return { result: { run_id: p.run_id }, run: r };
@@ -260,6 +387,95 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         } catch (err2) {
           if (err2 instanceof DurabilityError) o = { err: new RequestError('request_start_not_durable', 'the outcome of this request could not be made durable on disk; the request failed and is not repeated (fail closed); use a new request_id to try again') };
           log('request outcome could not be persisted; the entry stays pinned in memory');
+        }
+        r.inflight -= 1;
+        evict();
+        return o;
+      })();
+      pending.add(entry.done); entry.done.finally(() => pending.delete(entry.done)).catch(() => {});
+      const o = await entry.done;
+      if (o.err) throw o.err;
+      return { result: o.result, run: r };
+    },
+    async call_capability(p) {
+      // 0. A run that is not open here can still have recorded requests: a known request_id is answered from its record, before any other check.
+      const canon0 = p && isPlainObject(p.arguments) ? canonArgs(p.arguments) : null;
+      if (!open.has(p.run_id) && capParamsOk(p) && canon0 !== null && runs.exists(p.run_id)) {
+        let rec; try { rec = runs.findRequest(p.run_id, p.request_id); } catch (e) { throw e instanceof RunFileTooLarge ? e : new RequestError('internal', 'cannot read the run record; refusing (fail closed)'); }
+        if (rec) { const o = outcomeOf(rec, capFp(p, canon0)); if (o.err) throw o.err; return { result: o.result }; }
+      }
+      const r = run(p.run_id);
+      const refused = (code) => { try { runs.capabilityRefused(p.run_id, { request_id: typeof p.request_id === 'string' && REQUEST_ID.test(p.request_id) ? p.request_id : undefined, capability: typeof p.capability === 'string' && CAP_NAME.test(p.capability) ? p.capability : undefined, code }); } catch { log('a capability_refused line could not be written'); } };
+      let canon; let fp; let key; let replay = false;
+      try {
+        // 1. the run is live (grant still approved, deadline not passed), and MCP is configured
+        if (!grantStillApproved(r)) throw revoked();
+        if (monoExpired(r) || !(Date.parse(r.grant.expires_at) > now())) throw expiredErr();
+        if (!config.mcp) throw capErr('mcp_off', SERVER_MSG.mcp_off);
+        // 2. shape: exactly the five params, nothing that could carry a path, command, URL or credential
+        for (const k of Object.keys(p)) if (!CAP_PARAMS.includes(k)) throw bad('unknown parameter; call_capability takes run_id, request_id, capability, definition_hash and arguments only');
+        if (typeof p.request_id !== 'string' || !REQUEST_ID.test(p.request_id)) throw bad('request_id is required (1 to 100 of A-Z a-z 0-9 . _ : -)');
+        if (typeof p.capability !== 'string' || !CAP_NAME.test(p.capability)) throw bad('capability must be <server_id>.<tool>');
+        if (typeof p.definition_hash !== 'string' || !HEX64.test(p.definition_hash)) throw bad('definition_hash must be 64 lowercase hex characters');
+        if (!isPlainObject(p.arguments)) throw bad('arguments must be a JSON object');
+        canon = canonArgs(p.arguments);
+        if (canon === null) throw bad('arguments cannot be canonicalised (no -0, NaN or Infinity)');
+        // 3. dedup through the shared cache and the run file
+        fp = capFp(p, canon);
+        key = ckey(p.run_id, p.request_id);
+        let seen = cache.get(key);
+        if (!seen) {
+          let rec; try { rec = runs.findRequest(p.run_id, p.request_id); } catch (e) { throw e instanceof RunFileTooLarge ? e : new RequestError('internal', 'cannot read the run record; refusing (fail closed)'); }
+          if (rec) {
+            const out = outcomeOf(rec, fp);
+            if (rec.pending) { replay = true; throw out.err; }
+            seen = { fp, done: Promise.resolve(out), settled: true };
+            cache.set(key, seen); evict();
+          }
+        }
+        if (seen) {
+          cache.delete(key); cache.set(key, seen);
+          if (seen.fp !== fp) throw new RequestError('request_id_conflict', 'request_id was already used on this run with different parameters; refusing');
+          replay = true; // the recorded (or in-flight) outcome of this request_id, not a new call: no refusal line
+          const o = await seen.done;
+          if (o.err) throw o.err;
+          return { result: o.result, run: r };
+        }
+      } catch (e) {
+        if (!replay) refused(errorOf(e).code);
+        throw e;
+      }
+      const entry = { fp, done: null, settled: false };
+      cache.set(key, entry);
+      r.inflight += 1;
+      const t0 = now();
+      // The call runs to completion even if the client has gone away; its outcome is persisted under the request_id before it counts as settled.
+      entry.done = (async () => {
+        const st = { started: false, lid: null, h: null, abort: null, resultBytes: 0 };
+        let o;
+        try { o = { result: await capCall(r, p, canon, fp, st) }; } catch (err) { o = { err }; }
+        try {
+          const e = o.err ? errorOf(o.err) : null;
+          if (!st.started) {
+            // Refused before anything was recorded or reserved: one capability_refused line, the ledger untouched, and the request_id stays free.
+            refused(e.code);
+            cache.delete(key);
+          } else {
+            const h = st.h ?? {};
+            // The outcome line first (a failed one flushed before the caller hears of it), then the audit line.
+            if (e) await runs.recordRequestFailed(p.run_id, p.request_id, { fp, code: e.code, message: redact(e.message) });
+            else {
+              const text = JSON.stringify(redactDeep(o.result, redact));
+              const bytes = Buffer.byteLength(text, 'utf8');
+              // A large result is not kept: the line holds its sha256 and size, and a retry of this request_id gets request_result_unavailable (never a second execution).
+              runs.recordRequest(p.run_id, p.request_id, bytes <= MAX_KEPT_RESULT_BYTES ? { ok: true, fp, cost_micro: 0, result: JSON.parse(text) } : { ok: true, fp, cost_micro: 0, result_sha256: sha256hex(text), result_bytes: bytes });
+            }
+            entry.settled = true;
+            try { runs.capabilityCall(p.run_id, { request_id: p.request_id, capability: p.capability, definition_hash: p.definition_hash, args_sha256: sha256hex(canon), attempts: h.attempts ?? 0, result_bytes: st.resultBytes, ms: Math.max(0, Math.round(now() - t0)), outcome: e ? 'error' : h.outcome, ...(e ? { code: e.code } : {}), busy_retries: h.busyWaits?.length ?? 0 }); } catch { log('a capability_call line could not be written'); }
+          }
+        } catch (err2) {
+          if (err2 instanceof DurabilityError) o = { err: new RequestError('request_start_not_durable', 'the outcome of this request could not be made durable on disk; the request failed and is not repeated (fail closed); use a new request_id to try again') };
+          log('capability call outcome could not be persisted; the entry stays pinned in memory');
         }
         r.inflight -= 1;
         evict();

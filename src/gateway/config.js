@@ -64,9 +64,13 @@ const GROUP_NAME = /^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/;
 const inside = (child, parent) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
 const ID_KEYS = ['gateway_uid', 'runner_uid'];
 // MCP host (build spec PR A). Optional; absent means the host is off. Linux only.
-const MCP_KEYS = ['socket_root', 'gid', 'capabilities_dir'];
+const MCP_KEYS = ['socket_root', 'gid', 'capabilities_dir', 'registry_file', 'scopes_file'];
 export const DEFAULT_MCP_SOCKET_ROOT = '/run/agent-mcp';
-export const DEFAULT_CAPABILITIES_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'config', 'capabilities');
+const REPO_CONFIG = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'config');
+/** The hand-installed manifest store (one v2 manifest per `<server_id>/<tool>.json`), the trust registry and the scope vocabulary: all under the locked config/ by default. */
+export const DEFAULT_CAPABILITIES_DIR = join(REPO_CONFIG, 'capabilities');
+export const DEFAULT_REGISTRY_FILE = join(REPO_CONFIG, 'trust-registry.json');
+export const DEFAULT_SCOPES_FILE = join(REPO_CONFIG, 'capability-scopes.json');
 const PROVIDER_KEYS = ['base_url', 'vendor'];
 const VENDOR = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 /** Which rule overseer.runner_vendors breaks, or null. Never echoes a value (an entry could be a secret pasted by mistake): only the rule and an index. */
@@ -148,7 +152,7 @@ export function validateConfig(raw, home, platform = process.platform) {
       if (platform !== 'linux') errors.push('mcp is supported on Linux only; remove the mcp section on this platform');
       for (const k of Object.keys(mc)) if (!MCP_KEYS.includes(k)) errors.push(`unknown key "mcp.${k.slice(0, 40)}"`);
       if (!isUid(mc.gid)) errors.push('mcp.gid must be a non-negative integer gid (the group of the MCP server sockets)');
-      for (const k of ['socket_root', 'capabilities_dir']) if (mc[k] !== undefined && !(isPath(mc[k]) && isAbsolute(mc[k]))) errors.push(`mcp.${k} must be an absolute path`);
+      for (const k of ['socket_root', 'capabilities_dir', 'registry_file', 'scopes_file']) if (mc[k] !== undefined && !(isPath(mc[k]) && isAbsolute(mc[k]))) errors.push(`mcp.${k} must be an absolute path`);
       if (isPath(mc.socket_root) && isAbsolute(mc.socket_root) && (inside(resolve(mc.socket_root), home) || inside(home, resolve(mc.socket_root)))) errors.push('mcp.socket_root and AGENT_HOME must be separate directories');
     }
   }
@@ -216,7 +220,7 @@ export function validateConfig(raw, home, platform = process.platform) {
     socket_dir: socketDir, socket_path: socketPath, runner_group: raw.runner_group, ledger_dir: at(raw.ledger_dir), credentials_file: at(raw.credentials_file), runs_dir: at(raw.runs_dir), pid_file: at(raw.pid_file), grants_dir: grantsDir, inbox_dir: inboxDir,
     github: Object.freeze({ remote_base: normBase(raw.github?.remote_base ?? DEFAULT_REMOTE_BASE), push_max_bytes: raw.github?.push_max_bytes ?? PUSH_MAX_BYTES[0], merge_mode: raw.github?.merge_mode ?? 'off', api_base: new URL(raw.github?.api_base ?? DEFAULT_API_BASE).origin, live_repos: Object.freeze([...(raw.github?.live_repos ?? [])]), max_merges_per_day: raw.github?.max_merges_per_day ?? MAX_MERGES_PER_DAY[0], required_checks: Object.freeze([...(raw.github?.required_checks ?? DEFAULT_REQUIRED_CHECKS)]), checks_app_id: raw.github?.checks_app_id ?? DEFAULT_CHECKS_APP_ID }),
     overseer: Object.freeze({ provider: raw.overseer?.provider ?? null, model: raw.overseer?.model ?? null, runner_vendors: Object.freeze([...(raw.overseer?.runner_vendors ?? [])]), allow_free_model: raw.overseer?.allow_free_model === true, vendor: raw.overseer?.provider ? (prov[raw.overseer.provider].vendor ?? raw.overseer.provider) : null, ...Object.fromEntries(Object.entries(OVERSEER_LIMITS).map(([k, [d]]) => [k, raw.overseer?.[k] ?? d])) }),
-    mcp: raw.mcp === undefined ? null : Object.freeze({ socket_root: resolve(raw.mcp.socket_root ?? DEFAULT_MCP_SOCKET_ROOT), gid: raw.mcp.gid, capabilities_dir: resolve(raw.mcp.capabilities_dir ?? DEFAULT_CAPABILITIES_DIR) }),
+    mcp: raw.mcp === undefined ? null : Object.freeze({ socket_root: resolve(raw.mcp.socket_root ?? DEFAULT_MCP_SOCKET_ROOT), gid: raw.mcp.gid, capabilities_dir: resolve(raw.mcp.capabilities_dir ?? DEFAULT_CAPABILITIES_DIR), registry_file: resolve(raw.mcp.registry_file ?? DEFAULT_REGISTRY_FILE), scopes_file: resolve(raw.mcp.scopes_file ?? DEFAULT_SCOPES_FILE) }),
     identities: Object.freeze({ gateway_uid: ids.gateway_uid, runner_uid: ids.runner_uid }),
     allowed_peer_uids: Object.freeze([...(raw.allowed_peer_uids ?? [])]),
     ...Object.fromEntries(Object.entries(LIMITS).map(([k, [d]]) => [k, raw[k] ?? d])),

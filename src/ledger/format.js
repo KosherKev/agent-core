@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-/** Why the ledger refused. kind: budget | tool_calls | ledger. Messages never contain secrets (only ids and integers). */
+/** Why the ledger refused. kind: budget | tool_calls | capability_calls_exhausted | ledger. Messages never contain secrets (only ids and integers). */
 export class LedgerError extends Error {
   constructor(kind, message) { super(message); this.name = 'LedgerError'; this.kind = kind; }
 }
@@ -19,6 +19,9 @@ export function canonicalJson(v) {
 
 const isMicro = (n) => Number.isSafeInteger(n) && n >= 0;
 const isId = (s) => typeof s === 'string' && /^[A-Za-z0-9._:#-]{1,160}$/.test(s);
+/** A capability name as a grant v2 lists an MCP tool: `<server_id>.<tool>`. */
+export const CAPABILITY_NAME = /^[a-z][a-z0-9-]{1,31}\.[A-Za-z0-9_.-]{1,128}$/;
+export const RESERVATION_KINDS = Object.freeze(['model', 'tool', 'capability']);
 const bad = (why) => { throw new LedgerError('ledger', `ledger refused: ${why}`); };
 
 /** File name of a grant key's ledger. The key itself is stored inside, in the `open` entry. */
@@ -29,7 +32,7 @@ export const fileNameFor = (key) => `${sha256(`grant-key:${key}`)}.jsonl`;
  * Returns the derived state. Tail truncation (whole lines cut off the end) cannot be detected here: no external anchor.
  */
 export function replay(text) {
-  const st = { key: null, fingerprint: null, budget_micro: 0, max_tool_calls: 0, runs: new Map(), reservations: new Map(), settled_micro: 0, open_micro: 0, calls_used: 0, last_hash: GENESIS, seq: 0, entries: 0 };
+  const st = { key: null, fingerprint: null, budget_micro: 0, max_tool_calls: 0, runs: new Map(), reservations: new Map(), settled_micro: 0, open_micro: 0, calls_used: 0, capability_calls: new Map(), last_hash: GENESIS, seq: 0, entries: 0 };
   if (text === '') return st;
   if (!text.endsWith('\n')) bad('last line is not newline-terminated (torn or truncated write)');
   const lines = text.slice(0, -1).split('\n');
@@ -60,12 +63,16 @@ function apply(st, e) {
       const run = st.runs.get(e.run_id);
       if (!run) bad(`reserve for a run that was never opened at seq ${e.seq}`);
       if (run.ended) bad(`reserve after run_end at seq ${e.seq}`);
-      if (!isId(e.rid) || (e.kind !== 'model' && e.kind !== 'tool') || !isMicro(e.micro) || !isMicro(e.calls)) bad(`malformed reserve entry at seq ${e.seq}`);
+      if (!isId(e.rid) || !RESERVATION_KINDS.includes(e.kind) || !isMicro(e.micro) || !isMicro(e.calls)) bad(`malformed reserve entry at seq ${e.seq}`);
+      // A capability reservation (one MCP tool call) holds no money and exactly one call, and names the capability it counts against.
+      if (e.kind === 'capability' && (e.micro !== 0 || e.calls !== 1 || typeof e.capability !== 'string' || !CAPABILITY_NAME.test(e.capability))) bad(`malformed capability reserve entry at seq ${e.seq}`);
+      if (e.kind !== 'capability' && e.capability !== undefined) bad(`malformed reserve entry at seq ${e.seq}`);
       if (st.reservations.has(e.rid)) bad(`duplicate reservation id at seq ${e.seq}`);
       const closed = e.kind === 'tool';
-      st.reservations.set(e.rid, { run_id: e.run_id, kind: e.kind, micro: e.micro, state: closed ? 'settled' : 'open', settled_micro: closed ? 0 : null });
+      st.reservations.set(e.rid, { run_id: e.run_id, kind: e.kind, micro: e.micro, calls: e.calls, ...(e.kind === 'capability' ? { capability: e.capability } : {}), state: closed ? 'settled' : 'open', settled_micro: closed ? 0 : null });
       run.reservations += 1;
       st.calls_used += e.calls;
+      if (e.kind === 'capability') st.capability_calls.set(e.capability, (st.capability_calls.get(e.capability) ?? 0) + 1);
       if (!closed) st.open_micro += e.micro;
       if (!Number.isSafeInteger(st.open_micro + st.settled_micro) || !Number.isSafeInteger(st.calls_used)) bad('integer overflow');
       return;
@@ -84,6 +91,8 @@ function apply(st, e) {
       if (!r || r.state !== 'open') bad(`release of an unknown or closed reservation at seq ${e.seq}`);
       r.state = 'released'; r.settled_micro = 0;
       st.open_micro -= r.micro;
+      // A released capability call never reached the server (no tools/call byte was written): both of its counts are refunded.
+      if (r.kind === 'capability') { st.calls_used -= r.calls; st.capability_calls.set(r.capability, st.capability_calls.get(r.capability) - 1); }
       return;
     }
     case 'run_end': {
@@ -104,6 +113,7 @@ export function summarize(st) {
     key: st.key, fingerprint: st.fingerprint, budget_micro: st.budget_micro, settled_micro: st.settled_micro, open_micro: st.open_micro,
     open_reservations: [...st.reservations.values()].filter((r) => r.state === 'open').length,
     remaining_micro, calls_used: st.calls_used, max_tool_calls: st.max_tool_calls, calls_remaining: st.max_tool_calls - st.calls_used,
+    capability_calls: Object.freeze(Object.fromEntries([...st.capability_calls.entries()].filter(([, n]) => n > 0).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))),
     unended_runs: [...st.runs.entries()].filter(([, r]) => !r.ended).map(([id]) => id),
     entries: st.entries,
   });

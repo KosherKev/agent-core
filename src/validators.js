@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
+import { validateGrantV2 } from './capability-v2.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const SCHEMA_DIR = join(root, 'schemas', 'v1');
@@ -45,3 +46,15 @@ export const validateManifestV2Schema = (d) => validate('capability-manifest-v2'
 export const validateGrantV2Schema = (d) => validate('grant-v2', d);
 export const validateTrustRegistryV2Schema = (d) => validate('trust-registry-v2', d);
 export const validateScopesV2Schema = (d) => validate('capability-scopes-v2', d);
+
+/**
+ * Validate a grant of either version, picked by its own `schema_version`: "1" against the v1 schema (unchanged), "2" against the
+ * v2 schema plus the v2 cross-field rules (capability names unique, src/capability-v2.js). Anything else is invalid. Returns { valid, errors }.
+ */
+export function validateAnyGrant(g) {
+  if (g && typeof g === 'object' && !Array.isArray(g)) {
+    if (g.schema_version === '1') return validateGrant(g);
+    if (g.schema_version === '2') return validateGrantV2(g);
+  }
+  return { valid: false, errors: ['/schema_version must be "1" or "2"'] };
+}

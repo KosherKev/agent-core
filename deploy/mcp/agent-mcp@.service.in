@@ -1,0 +1,55 @@
+# agent-core MCP host: server @ID@ behind the shim, as its own uid. A template: install-server.sh renders it to
+# /etc/systemd/system/agent-mcp-@ID@.service. The directive set is the one proved in phase B (runs 4 to 6, systemd 255).
+[Unit]
+Description=agent-core MCP server (@ID@)
+Requires=agent-mcp-@ID@.socket
+After=agent-mcp-@ID@.socket
+# Refuse to start unless the egress REJECT rules for this uid are in place. The check is its own root unit, outside this
+# unit's sandbox: an ExecStartPre=+ line still runs inside PrivateNetwork, where iptables sees empty tables (phase B run 1).
+# A oneshot with no RemainAfterExit runs again on every start of this unit; if it fails, this unit is not started.
+Requires=agent-mcp-egress@@UID@.service
+After=agent-mcp-egress@@UID@.service
+
+[Service]
+Type=simple
+User=agentmcp-@ID@
+Group=agentmcp-@ID@
+ExecStart=@RUNTIME@ /opt/agent-mcp/shim/@SHIMSHA@/shim.mjs @RUNTIME@ /opt/agent-mcp/@ID@/@COMMIT@/@ENTRY@
+WorkingDirectory=/
+UMask=0077
+Restart=no
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+# Egress none: loopback only in its own namespace (the host REJECT rules are the second layer).
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+# /run hidden as an empty read-only tmpfs (covers /var/run). InaccessiblePaths=/run fails with 226/NAMESPACE on systemd 255 (run 2).
+TemporaryFileSystem=/run:ro
+TemporaryFileSystem=/tmp:size=8M,mode=1777
+TemporaryFileSystem=/var/tmp:size=1M,mode=1777
+TemporaryFileSystem=/var/lib/agent-mcp/@ID@:size=16M,mode=0700,uid=@UID@,gid=@UID@
+# ProtectSystem=strict leaves /dev writable: a private /dev/shm and a private IPC namespace (finding F1, runs 4 and 5).
+TemporaryFileSystem=/dev/shm:size=1M,mode=1777
+PrivateIPC=yes
+ReadOnlyPaths=/opt/agent-mcp/@ID@/@COMMIT@
+CapabilityBoundingSet=
+AmbientCapabilities=
+MemoryMax=256M
+MemorySwapMax=0
+TasksMax=64
+CPUQuota=50%
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

@@ -2,7 +2,7 @@ import { usdToMicro, callCost } from './money.js';
 import { priceFor, parsePriceTable } from './prices.js';
 import { parseExpiry } from './expiry.js';
 
-/** Why a meter refused. `limit` is one of: budget, tool_calls, expiry, clock, ledger, grant, price, internal. */
+/** Why a meter refused. `limit` is one of: budget, tool_calls, capability_calls_exhausted, expiry, clock, ledger, grant, price, internal. */
 export class GrantError extends Error {
   constructor(limit, message, numbers = {}) {
     super(message);
@@ -80,7 +80,7 @@ export function createMeter(grant, { now = Date.now, priceTable, model, sink, le
     const viaLedger = (fn) => {
       try { return fn(); } catch (err) {
         if (err instanceof GrantError) throw err;
-        if (err?.name === 'LedgerError') throw new GrantError(err.kind === 'budget' ? 'budget' : err.kind === 'tool_calls' ? 'tool_calls' : 'ledger', err.message);
+        if (err?.name === 'LedgerError') throw new GrantError(['budget', 'tool_calls', 'capability_calls_exhausted'].includes(err.kind) ? err.kind : 'ledger', err.message);
         throw new GrantError('ledger', 'ledger failure; refusing (fail closed)');
       }
     };
@@ -90,7 +90,7 @@ export function createMeter(grant, { now = Date.now, priceTable, model, sink, le
       run = viaLedger(() => ledger.openRun(g, runId));
     }
 
-    const state = { settled: 0, toolCalls: 0, seq: 0, lastNow: null, open: new Map() };
+    const state = { settled: 0, toolCalls: 0, seq: 0, lastNow: null, open: new Map(), caps: new Map(), capCalls: new Map() };
     const reservedTotal = () => { let t = 0; for (const r of state.open.values()) t += r.reserved; return t; };
     const remaining = () => budgetMicro - state.settled - reservedTotal();
     const spendLog = [];
@@ -123,6 +123,39 @@ export function createMeter(grant, { now = Date.now, priceTable, model, sink, le
         return state.toolCalls;
       }),
       checkExpiry: guard(checkExpiry),
+
+      /**
+       * One MCP capability call (call_capability): check expiry, the tool-call limit and the capability's own max_calls, then count it.
+       * With a ledger the counts are task-wide (across runs) and durable. Returns the reservation id. Costs no money (level 0).
+       */
+      reserveCapability: guard((name, maxCalls) => {
+        checkExpiry();
+        if (typeof name !== 'string' || !Number.isSafeInteger(maxCalls) || maxCalls < 1) throw new GrantError('grant', 'malformed capability reservation');
+        if ((state.capCalls.get(name) ?? 0) >= maxCalls) throw new GrantError('capability_calls_exhausted', 'the call limit for this capability is reached', { max: maxCalls });
+        if (state.toolCalls >= g.budget.max_tool_calls) throw new GrantError('tool_calls', 'grant tool-call limit reached', { used: state.toolCalls, max: g.budget.max_tool_calls });
+        const id = run ? viaLedger(() => run.reserveCapability(name, maxCalls)) : `c${++state.seq}`;
+        state.caps.set(id, name);
+        state.capCalls.set(name, (state.capCalls.get(name) ?? 0) + 1);
+        state.toolCalls += 1;
+        return id;
+      }),
+      /** The call was sent to the server: close the reservation as executed (it stays counted). */
+      settleCapability: guard((id) => {
+        if (!state.caps.has(id)) throw new GrantError('internal', 'settle without an open capability reservation');
+        if (run) viaLedger(() => run.settle(id, 0));
+        state.caps.delete(id);
+        return 0;
+      }),
+      /** No tools/call byte was written: close the reservation as not executed and refund both counts. */
+      releaseCapability: guard((id) => {
+        const name = state.caps.get(id);
+        if (name === undefined) throw new GrantError('internal', 'release without an open capability reservation');
+        if (run) viaLedger(() => run.release(id));
+        state.caps.delete(id);
+        state.capCalls.set(name, state.capCalls.get(name) - 1);
+        state.toolCalls -= 1;
+        return 0;
+      }),
 
       /**
        * Reserve the worst-case cost of one model call before it is made.

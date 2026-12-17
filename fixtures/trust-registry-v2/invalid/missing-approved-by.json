@@ -10,7 +10,10 @@
         "repo:read:task-worktree"
       ],
       "credential_refs": [],
-      "approved_on": "2026-11-27"
+      "approved_on": "2026-11-27",
+      "idempotent": false,
+      "timeout_ms": 5000,
+      "max_result_bytes": 65536
     }
   ]
 }
