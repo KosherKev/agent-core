@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join, resolve, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { usdToMicro } from '../grant/money.js';
-import { LedgerError, canonicalJson, sha256, fileNameFor, replay, summarize } from './format.js';
+import { LedgerError, canonicalJson, sha256, fileNameFor, replay, summarize, CAPABILITY_NAME } from './format.js';
 import { acquireLock } from './lock.js';
 import { writeAll, fsyncDir, realIo } from './durable.js';
 
@@ -112,7 +112,7 @@ function build(dir, { now = Date.now, lockTimeoutMs = 5000, lockMaxAgeMs = 300_0
     remaining(grant) {
       const key = keyOf(grant); const lim = limitsOf(grant);
       const st = readState(fileOf(key));
-      if (st.key === null) return Object.freeze({ key, ...lim, settled_micro: 0, open_micro: 0, remaining_micro: lim.budget_micro, calls_used: 0, calls_remaining: lim.max_tool_calls });
+      if (st.key === null) return Object.freeze({ key, ...lim, settled_micro: 0, open_micro: 0, remaining_micro: lim.budget_micro, calls_used: 0, calls_remaining: lim.max_tool_calls, capability_calls: Object.freeze({}) });
       if (st.fingerprint !== sha256(canonicalJson(grant))) fail('grant differs from the one first recorded under this key; refusing');
       return view(st);
     },
@@ -153,11 +153,26 @@ function build(dir, { now = Date.now, lockTimeoutMs = 5000, lockMaxAgeMs = 300_0
       const rid = `${runId}#${st.runs.get(runId).reservations + 1}`;
       return [[{ type: 'reserve', run_id: runId, rid, kind, micro, calls }], rid];
     });
+    /**
+     * Count one call of `capability` (an MCP tool) against max_tool_calls and against the grant's own max_calls for it, across all
+     * runs of the grant, under the grant's lock. The reservation is OPEN: settle it (0) once the call was sent, release it (refund)
+     * only when no tools/call byte was written. A crashed call stays open and keeps counting.
+     */
+    const reserveCapability = (capability, maxCalls) => locked(file, (st) => {
+      live(st);
+      if (typeof capability !== 'string' || !CAPABILITY_NAME.test(capability) || !Number.isSafeInteger(maxCalls) || maxCalls < 1) fail('malformed capability reservation; refusing');
+      const s = view(st);
+      if ((st.capability_calls.get(capability) ?? 0) >= maxCalls) fail('the call limit for this capability is reached across all runs of this grant', 'capability_calls_exhausted');
+      if (s.calls_remaining < 1) fail('grant tool-call limit reached across all runs', 'tool_calls');
+      const rid = `${runId}#${st.runs.get(runId).reservations + 1}`;
+      return [[{ type: 'reserve', run_id: runId, rid, kind: 'capability', capability, micro: 0, calls: 1 }], rid];
+    });
     return Object.freeze({
       runId,
       reserve,
       /** Count one tool call against max_tool_calls across all runs. */
       reserveTool: () => reserve({ kind: 'tool', micro: 0, calls: 1 }),
+      reserveCapability,
       settle: (rid, micro) => locked(file, (st) => { live(st); own(st, rid); if (!Number.isSafeInteger(micro) || micro < 0) fail('malformed settle amount; refusing'); return [[{ type: 'settle', rid, micro }], micro]; }),
       release: (rid) => locked(file, (st) => { live(st); own(st, rid); return [[{ type: 'release', rid }], 0]; }),
       endRun: (status) => locked(file, (st) => { live(st); if (typeof status !== 'string' || !/^[a-z][a-z-]{0,30}$/.test(status)) fail('malformed run status; refusing'); return [[{ type: 'run_end', run_id: runId, status }], null]; }),

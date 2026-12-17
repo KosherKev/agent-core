@@ -23,6 +23,8 @@ export function buildReport(dir) {
       `  open reservations: ${s.open_reservations} holding ${usd(s.open_micro)}`,
       `  remaining:         ${usd(s.remaining_micro)}, ${s.calls_remaining} tool calls (${s.calls_used} used)`,
       `  runs without run_end: ${s.unended_runs.length ? s.unended_runs.join(', ') : 'none'}`);
+    const caps = Object.entries(s.capability_calls ?? {});
+    if (caps.length) lines.push(`  capability calls:  ${caps.map(([n, c]) => `${n} ${c}`).join(', ')}`);
   }
   return { lines, failed };
 }
