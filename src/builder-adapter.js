@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync, st
 import { dirname, join, basename } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createJournal } from './journal.js';
-import { validateGrant } from './validators.js';
+import { validateAnyGrant } from './validators.js';
 import { isFreeModel, checkBaseUrl } from './builder-config.js';
 import { makeRedactor, redactError } from './builder-redact.js';
 import { confine, ConfineError, isReadDenied } from './builder-confine.js';
@@ -180,7 +180,8 @@ export async function runBuilder({ config, task }, opts = {}) {
       const bad = rr.repos.filter((r) => !allow.includes(r.toLowerCase()) && !allow.includes(r.split('/')[1].toLowerCase()));
       if (bad.length) return refuse(`free model ${config.model} may only run on allowlisted repos; git remote repo "${bad[0]}" is not on FREE_MODEL_REPO_ALLOWLIST`);
     }
-    const g = validateGrant(task.grant);
+    // A v2 grant is accepted; its `capabilities` are not used here (the model-facing capability tool comes with the first connector).
+    const g = validateAnyGrant(task.grant);
     if (!g.valid) return refuse(`grant invalid: ${g.errors.join('; ')}`);
     const expiryMs = parseExpiry(task.grant.expires_at);
     if (Number.isNaN(expiryMs)) return refuse('grant expires_at must be ISO-8601 date-time with an explicit timezone (Z or +hh:mm); refusing');
