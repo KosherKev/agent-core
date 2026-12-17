@@ -69,8 +69,19 @@ export function createRunStore(dir, { now = Date.now, fileSync = realFileSync, m
     start(runId, { provider, model } = {}) { return writeDurable(runId, { type: 'run_start', start_ms: now(), ...(provider ? { provider } : {}), ...(model ? { model } : {}) }); },
     setModel(runId, provider, model) { write(runId, { type: 'model', provider, model }); },
     /** One line per finished modelCall: the request_id, its parameter fingerprint and how it ended, with the (already redacted) result so a retry can be answered after the memory cache forgot it. */
-    recordRequest(runId, requestId, { ok, code, cost_micro, fp, result, message } = {}) {
-      write(runId, { type: 'request', request_id: requestId, ok: ok === true, ...(code ? { code: String(code).slice(0, 40) } : {}), ...(Number.isSafeInteger(cost_micro) ? { cost_micro } : {}), ...(typeof fp === 'string' ? { fp } : {}), ...(result !== undefined ? { result } : {}), ...(typeof message === 'string' ? { message: message.slice(0, 300) } : {}) });
+    recordRequest(runId, requestId, { ok, code, cost_micro, fp, result, message, result_sha256, result_bytes } = {}) {
+      write(runId, { type: 'request', request_id: requestId, ok: ok === true, ...(code ? { code: String(code).slice(0, 40) } : {}), ...(Number.isSafeInteger(cost_micro) ? { cost_micro } : {}), ...(typeof fp === 'string' ? { fp } : {}), ...(result !== undefined ? { result } : {}), ...(typeof result_sha256 === 'string' ? { result_sha256 } : {}), ...(Number.isSafeInteger(result_bytes) ? { result_bytes } : {}), ...(typeof message === 'string' ? { message: message.slice(0, 300) } : {}) });
+    },
+    /**
+     * The audit line of a call_capability that reached its reservation (build spec 4.6). The arguments are never written, only their sha256.
+     * Not flushed: the request lines around it carry the durable facts.
+     */
+    capabilityCall(runId, { request_id, capability, definition_hash, args_sha256, attempts, result_bytes, ms, outcome, code, busy_retries } = {}) {
+      write(runId, { type: 'capability_call', request_id, capability, definition_hash, args_sha256, attempts, result_bytes, ms, outcome, ...(code ? { code: String(code).slice(0, 40) } : {}), ...(Number.isSafeInteger(busy_retries) ? { busy_retries } : {}) });
+    },
+    /** One line per call_capability refused before anything was reserved: the code, and the capability if the request named a well-formed one. The grant ledger is not touched. */
+    capabilityRefused(runId, { request_id, capability, code } = {}) {
+      write(runId, { type: 'capability_refused', ...(typeof request_id === 'string' ? { request_id: request_id.slice(0, 100) } : {}), ...(typeof capability === 'string' ? { capability: capability.slice(0, 161) } : {}), code: String(code).slice(0, 40) });
     },
     /**
      * The outcome line of a FAILED or released request, flushed like the other durable lines (async; rejects with DurabilityError if the flush fails).
