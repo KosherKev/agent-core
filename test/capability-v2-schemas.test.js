@@ -51,6 +51,9 @@ const REASONS = {
     'bad-date': /approved_on .*format/,
     'missing-approved-by': /approved_by/,
     'short-commit': /pinned_commit .*pattern/,
+    'missing-idempotent': /idempotent/,
+    'timeout-too-low': /\/entries\/0\/timeout_ms .*>= 1000/,
+    'max-result-too-big': /\/entries\/0\/max_result_bytes .*<= 1048576/,
   },
   'capability-scopes-v2': {
     'duplicate-entry': /duplicate items/,

@@ -237,7 +237,7 @@ function world() {
   const grant = fx('grant-v2', 'two-capabilities'); // lists docs-search.search and issue-tracker.create_issue; tiers low, medium
   const registry = {
     schema_version: '2',
-    entries: [{ server_id: 'issue-tracker', pinned_commit: manifest.origin.pinned_commit, definition_hash: manifest.definition_hash, trust_level: 1, approved_scopes: [...manifest.scopes], credential_refs: [...manifest.credentials], approved_by: 'kevin', approved_on: '2026-11-27' }],
+    entries: [{ server_id: 'issue-tracker', pinned_commit: manifest.origin.pinned_commit, definition_hash: manifest.definition_hash, trust_level: 1, approved_scopes: [...manifest.scopes], credential_refs: [...manifest.credentials], approved_by: 'kevin', approved_on: '2026-11-27', idempotent: false, timeout_ms: 5000, max_result_bytes: 65536 }],
   };
   return { grant, manifest, registry, now: NOW, vocabulary: VOCAB };
 }
@@ -256,7 +256,7 @@ test('checkCapabilityAllowed: allows an mcp read capability at level 0 with no c
   const manifest = fx('capability-manifest-v2', 'mcp-read');
   const w = world();
   w.manifest = manifest;
-  w.registry.entries = [{ server_id: 'docs-search', pinned_commit: manifest.origin.pinned_commit, definition_hash: manifest.definition_hash, trust_level: 0, approved_scopes: manifest.scopes, credential_refs: [], approved_by: 'kevin', approved_on: '2026-11-27' }];
+  w.registry.entries = [{ server_id: 'docs-search', pinned_commit: manifest.origin.pinned_commit, definition_hash: manifest.definition_hash, trust_level: 0, approved_scopes: manifest.scopes, credential_refs: [], approved_by: 'kevin', approved_on: '2026-11-27', idempotent: false, timeout_ms: 5000, max_result_bytes: 65536 }];
   assert.equal(checkCapabilityAllowed(w).allowed, true);
 });
 
@@ -338,7 +338,7 @@ test('checkCapabilityAllowed: denial 6, trust level too low (effect and credenti
   const grant = fx('grant-v2', 'two-capabilities');
   const td = manifest.tool_definition;
   grant.capabilities = [{ name: manifest.name, definition_hash: definitionHash(td), max_calls: 1 }];
-  const registry = { schema_version: '2', entries: [{ server_id: 'docs-search', pinned_commit: manifest.origin.pinned_commit, definition_hash: manifest.definition_hash, trust_level: 0, approved_scopes: manifest.scopes, credential_refs: ['docs.token'], approved_by: 'kevin', approved_on: '2026-11-27' }] };
+  const registry = { schema_version: '2', entries: [{ server_id: 'docs-search', pinned_commit: manifest.origin.pinned_commit, definition_hash: manifest.definition_hash, trust_level: 0, approved_scopes: manifest.scopes, credential_refs: ['docs.token'], approved_by: 'kevin', approved_on: '2026-11-27', idempotent: false, timeout_ms: 5000, max_result_bytes: 65536 }] };
   denied({ grant, manifest, registry, now: NOW, vocabulary: VOCAB }, 'trust_level_too_low');
   registry.entries[0].trust_level = 1;
   assert.equal(checkCapabilityAllowed({ grant, manifest, registry, now: NOW, vocabulary: VOCAB }).allowed, true);
@@ -474,7 +474,7 @@ const MIXED = ['mcp-read-mixed-case-getuser', 'mcp-read-upper-snake-tool'];
 function mixedWorld(file) {
   const manifest = fx('capability-manifest-v2', file);
   const grant = fx('grant-v2', 'mixed-case-mcp-capabilities');
-  const registry = { schema_version: '2', entries: [{ server_id: manifest.origin.server_id, pinned_commit: manifest.origin.pinned_commit, definition_hash: manifest.definition_hash, trust_level: 0, approved_scopes: [...manifest.scopes], credential_refs: [], approved_by: 'kevin', approved_on: '2026-11-27' }] };
+  const registry = { schema_version: '2', entries: [{ server_id: manifest.origin.server_id, pinned_commit: manifest.origin.pinned_commit, definition_hash: manifest.definition_hash, trust_level: 0, approved_scopes: [...manifest.scopes], credential_refs: [], approved_by: 'kevin', approved_on: '2026-11-27', idempotent: false, timeout_ms: 5000, max_result_bytes: 65536 }] };
   return { grant, manifest, registry, now: NOW, vocabulary: VOCAB };
 }
 

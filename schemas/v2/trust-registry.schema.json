@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "trust-registry-v2",
   "title": "Trust registry v2",
-  "description": "ADR-0007 D3. Human-owned. One entry per (server_id, pinned_commit, definition_hash); no entry means denied. Entries may be empty.",
+  "description": "ADR-0007 D3. Human-owned. One entry per (server_id, pinned_commit, definition_hash); no entry means denied. Entries may be empty. idempotent, timeout_ms and max_result_bytes are the call limits call_capability uses (build spec 4.3).",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "entries"],
@@ -13,7 +13,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["server_id", "pinned_commit", "definition_hash", "trust_level", "approved_scopes", "credential_refs", "approved_by", "approved_on"],
+        "required": ["server_id", "pinned_commit", "definition_hash", "trust_level", "approved_scopes", "credential_refs", "approved_by", "approved_on", "idempotent", "timeout_ms", "max_result_bytes"],
         "properties": {
           "server_id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,31}$" },
           "pinned_commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
@@ -30,7 +30,10 @@
             "items": { "type": "string", "pattern": "^[a-z][a-z0-9._-]{1,63}$" }
           },
           "approved_by": { "type": "string", "minLength": 1, "pattern": "\\S" },
-          "approved_on": { "type": "string", "format": "date" }
+          "approved_on": { "type": "string", "format": "date" },
+          "idempotent": { "type": "boolean", "description": "Recorded only in v1: a call whose outcome is unknown is never repeated, idempotent or not." },
+          "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 120000, "description": "Deadline of one call_capability session, from the first connect, busy retries included." },
+          "max_result_bytes": { "type": "integer", "minimum": 1024, "maximum": 1048576, "description": "Largest tools/call result the gateway accepts; a larger one is capability_bad_output." }
         }
       }
     }
