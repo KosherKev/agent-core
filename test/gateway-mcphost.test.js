@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, chmodSync, chownSync, rmSync, symlinkSync, writ
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createMcpHost, checkSocketTrust, isBusyRefusal, busyWait, BUSY_WAITS_MS, MAX_NOTIFICATIONS, MAX_LOCK_WAITERS } from '../src/gateway/mcphost.js';
-import { validateConfig, defaultConfig, DEFAULT_MCP_SOCKET_ROOT } from '../src/gateway/config.js';
+import { validateConfig, defaultConfig, DEFAULT_MCP_SOCKET_ROOT, DEFAULT_REGISTRY_FILE, DEFAULT_SCOPES_FILE } from '../src/gateway/config.js';
 import { definitionHash } from '../src/capability-v2.js';
 
 // A fake socket-activated shim: a real Unix socket in a temp dir, scripted per connection. Ownership is faked through
@@ -436,4 +436,62 @@ test('config: mcp is optional (absent means off), needs a gid, takes absolute pa
   const mac = validateConfig({ ...good, mcp: { gid: GID } }, '/h', 'darwin');
   assert.equal(mac.valid, false); assert.match(mac.errors.join(), /Linux only/);
   assert.equal(validateConfig(good, '/h', 'darwin').valid, true, 'no mcp section is fine anywhere');
+});
+
+test('beforeCall runs after the drift check and before tools/call; anything but true aborts with call_aborted and nothing sent', async () => {
+  for (const [ret, label] of [[false, 'false'], [undefined, 'undefined'], ['yes', 'a truthy non-true'], [new Error('x'), 'a throw']]) {
+    const s = await shim(mcp());
+    try {
+      const seen = [];
+      const before = async (info) => { seen.push([...methods(s.conns[0])], info.liveHash); if (ret instanceof Error) throw ret; return ret; };
+      const r = await host(s).call(SERVER, opts({ beforeCall: before }));
+      assert.equal(r.ok, false, label); assert.equal(r.code, 'call_aborted', label); assert.equal(r.sent, false, label);
+      assert.deepEqual(seen[0], ['initialize', 'notifications/initialized', 'tools/list'], `${label}: called after tools/list`);
+      assert.equal(seen[1], PIN);
+      await sleep(30);
+      assert.ok(!methods(s.conns[0]).includes('tools/call'), `${label}: no tools/call on the wire`);
+    } finally { await s.close(); }
+  }
+});
+
+test('beforeCall returning true lets the call go; it is not called on drift; a socket closed during it is not sent', async () => {
+  let s = await shim(mcp());
+  try {
+    let n = 0;
+    const r = await host(s).call(SERVER, opts({ beforeCall: async () => { n += 1; return true; } }));
+    assert.equal(r.ok, true); assert.equal(n, 1); assert.equal(r.sent, true);
+  } finally { await s.close(); }
+  s = await shim(mcp({ pages: [[{ ...TOOL, description: 'changed' }]] }));
+  try {
+    let n = 0;
+    const r = await host(s).call(SERVER, opts({ beforeCall: async () => { n += 1; return true; } }));
+    assert.equal(r.code, 'capability_drift'); assert.equal(n, 0);
+  } finally { await s.close(); }
+  s = await shim(mcp());
+  try {
+    const r = await host(s).call(SERVER, opts({ beforeCall: async () => { s.conns[0].sock.destroy(); await sleep(30); return true; } }));
+    assert.equal(r.ok, false); assert.equal(r.sent, false);
+    assert.ok(!methods(s.conns[0]).includes('tools/call'));
+  } finally { await s.close(); }
+});
+
+test('a beforeCall that is not a function is refused without a session', async () => {
+  const s = await shim(mcp());
+  try {
+    const r = await host(s).call(SERVER, opts({ beforeCall: 'yes' }));
+    assert.equal(r.ok, false); assert.equal(s.conns.length, 0);
+  } finally { await s.close(); }
+});
+
+test('config: registry_file and scopes_file default to the repo config files and take absolute paths only', () => {
+  const good = defaultConfig({ gatewayUid: 10, runnerUid: 20, socketDir: '/run/gw-test' });
+  const on = validateConfig({ ...good, mcp: { gid: GID } }, '/h', 'linux');
+  assert.equal(on.config.mcp.registry_file, DEFAULT_REGISTRY_FILE); assert.equal(on.config.mcp.scopes_file, DEFAULT_SCOPES_FILE);
+  assert.match(DEFAULT_REGISTRY_FILE, /config[/\\]trust-registry\.json$/); assert.match(DEFAULT_SCOPES_FILE, /config[/\\]capability-scopes\.json$/);
+  const set = validateConfig({ ...good, mcp: { gid: GID, registry_file: '/etc/agent/reg.json', scopes_file: '/etc/agent/scopes.json' } }, '/h', 'linux');
+  assert.ok(set.valid, set.errors.join()); assert.equal(set.config.mcp.registry_file, '/etc/agent/reg.json'); assert.equal(set.config.mcp.scopes_file, '/etc/agent/scopes.json');
+  for (const k of ['registry_file', 'scopes_file']) for (const v of ['reg.json', '', 7]) {
+    const r = validateConfig({ ...good, mcp: { gid: GID, [k]: v } }, '/h', 'linux');
+    assert.equal(r.valid, false, `${k}=${JSON.stringify(v)}`); assert.ok(r.errors.some((e) => e.includes(`mcp.${k}`)), r.errors.join(' | '));
+  }
 });
