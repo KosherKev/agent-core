@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { join, resolve, isAbsolute, dirname, sep } from 'node:path';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { isFreeModelId } from '../grant/index.js';
 
 /** The only config version this code understands. Anything else is refused. */
@@ -14,7 +15,7 @@ export function agentHome(env = process.env) {
 
 export const configPath = (home) => join(home, 'config.json');
 
-const TOP_KEYS = ['config_version', 'socket_dir', 'socket_path', 'runner_group', 'ledger_dir', 'credentials_file', 'runs_dir', 'pid_file', 'grants_dir', 'inbox_dir', 'github', 'overseer', 'identities', 'allowed_peer_uids', 'providers',
+const TOP_KEYS = ['config_version', 'socket_dir', 'socket_path', 'runner_group', 'ledger_dir', 'credentials_file', 'runs_dir', 'pid_file', 'grants_dir', 'inbox_dir', 'github', 'overseer', 'mcp', 'identities', 'allowed_peer_uids', 'providers',
   'provider_timeout_ms', 'idle_timeout_ms', 'max_response_bytes', 'max_request_bytes', 'max_connections', 'shutdown_grace_ms', 'request_read_timeout_ms', 'request_cache_max', 'run_file_max_bytes'];
 /** Limits: [default, min, max]. All integers. */
 export const LIMITS = Object.freeze({
@@ -62,6 +63,10 @@ export function checkRemoteBase(b) {
 const GROUP_NAME = /^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/;
 const inside = (child, parent) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
 const ID_KEYS = ['gateway_uid', 'runner_uid'];
+// MCP host (build spec PR A). Optional; absent means the host is off. Linux only.
+const MCP_KEYS = ['socket_root', 'gid', 'capabilities_dir'];
+export const DEFAULT_MCP_SOCKET_ROOT = '/run/agent-mcp';
+export const DEFAULT_CAPABILITIES_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'config', 'capabilities');
 const PROVIDER_KEYS = ['base_url', 'vendor'];
 const VENDOR = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 /** Which rule overseer.runner_vendors breaks, or null. Never echoes a value (an entry could be a secret pasted by mistake): only the rule and an index. */
@@ -94,7 +99,7 @@ export function checkBaseUrl(u) {
  * Validate a parsed config. Unknown keys and unknown versions are refused (fail closed).
  * Returns { valid, errors, config } where config has every path resolved against `home`.
  */
-export function validateConfig(raw, home) {
+export function validateConfig(raw, home, platform = process.platform) {
   const errors = [];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { valid: false, errors: ['config must be a JSON object'], config: null };
   if (raw.config_version !== CONFIG_VERSION) errors.push(`config_version must be ${CONFIG_VERSION} (got ${JSON.stringify(raw.config_version)?.slice(0, 30)}); unknown versions are refused`);
@@ -134,6 +139,17 @@ export function validateConfig(raw, home) {
       if (gh.required_checks !== undefined && !(Array.isArray(gh.required_checks) && gh.required_checks.length >= 1 && gh.required_checks.length <= 20 && gh.required_checks.every((n) => typeof n === 'string' && CHECK_NAME.test(n)) && new Set(gh.required_checks).size === gh.required_checks.length)) errors.push('github.required_checks must be 1 to 20 distinct check names');
       if (gh.checks_app_id !== undefined && !(Number.isSafeInteger(gh.checks_app_id) && gh.checks_app_id > 0)) errors.push('github.checks_app_id must be a positive integer');
       if (gh.push_max_bytes !== undefined && !(Number.isSafeInteger(gh.push_max_bytes) && gh.push_max_bytes >= lo && gh.push_max_bytes <= hi)) errors.push(`github.push_max_bytes must be an integer from ${lo} to ${hi}`);
+    }
+  }
+  const mc = raw.mcp;
+  if (mc !== undefined) {
+    if (!mc || typeof mc !== 'object' || Array.isArray(mc)) errors.push('mcp must be an object');
+    else {
+      if (platform !== 'linux') errors.push('mcp is supported on Linux only; remove the mcp section on this platform');
+      for (const k of Object.keys(mc)) if (!MCP_KEYS.includes(k)) errors.push(`unknown key "mcp.${k.slice(0, 40)}"`);
+      if (!isUid(mc.gid)) errors.push('mcp.gid must be a non-negative integer gid (the group of the MCP server sockets)');
+      for (const k of ['socket_root', 'capabilities_dir']) if (mc[k] !== undefined && !(isPath(mc[k]) && isAbsolute(mc[k]))) errors.push(`mcp.${k} must be an absolute path`);
+      if (isPath(mc.socket_root) && isAbsolute(mc.socket_root) && (inside(resolve(mc.socket_root), home) || inside(home, resolve(mc.socket_root)))) errors.push('mcp.socket_root and AGENT_HOME must be separate directories');
     }
   }
   const ov = raw.overseer;
@@ -200,6 +216,7 @@ export function validateConfig(raw, home) {
     socket_dir: socketDir, socket_path: socketPath, runner_group: raw.runner_group, ledger_dir: at(raw.ledger_dir), credentials_file: at(raw.credentials_file), runs_dir: at(raw.runs_dir), pid_file: at(raw.pid_file), grants_dir: grantsDir, inbox_dir: inboxDir,
     github: Object.freeze({ remote_base: normBase(raw.github?.remote_base ?? DEFAULT_REMOTE_BASE), push_max_bytes: raw.github?.push_max_bytes ?? PUSH_MAX_BYTES[0], merge_mode: raw.github?.merge_mode ?? 'off', api_base: new URL(raw.github?.api_base ?? DEFAULT_API_BASE).origin, live_repos: Object.freeze([...(raw.github?.live_repos ?? [])]), max_merges_per_day: raw.github?.max_merges_per_day ?? MAX_MERGES_PER_DAY[0], required_checks: Object.freeze([...(raw.github?.required_checks ?? DEFAULT_REQUIRED_CHECKS)]), checks_app_id: raw.github?.checks_app_id ?? DEFAULT_CHECKS_APP_ID }),
     overseer: Object.freeze({ provider: raw.overseer?.provider ?? null, model: raw.overseer?.model ?? null, runner_vendors: Object.freeze([...(raw.overseer?.runner_vendors ?? [])]), allow_free_model: raw.overseer?.allow_free_model === true, vendor: raw.overseer?.provider ? (prov[raw.overseer.provider].vendor ?? raw.overseer.provider) : null, ...Object.fromEntries(Object.entries(OVERSEER_LIMITS).map(([k, [d]]) => [k, raw.overseer?.[k] ?? d])) }),
+    mcp: raw.mcp === undefined ? null : Object.freeze({ socket_root: resolve(raw.mcp.socket_root ?? DEFAULT_MCP_SOCKET_ROOT), gid: raw.mcp.gid, capabilities_dir: resolve(raw.mcp.capabilities_dir ?? DEFAULT_CAPABILITIES_DIR) }),
     identities: Object.freeze({ gateway_uid: ids.gateway_uid, runner_uid: ids.runner_uid }),
     allowed_peer_uids: Object.freeze([...(raw.allowed_peer_uids ?? [])]),
     ...Object.fromEntries(Object.entries(LIMITS).map(([k, [d]]) => [k, raw[k] ?? d])),

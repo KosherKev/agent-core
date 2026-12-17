@@ -59,3 +59,5 @@ test/gateway-m1b10.test.js
 test/gateway-m1b11.test.js
 test/gateway-m1b12.test.js
 test/knowledge-scratch-pin.test.js
+src/capability-v2.js
+test/gateway-mcphost.test.js

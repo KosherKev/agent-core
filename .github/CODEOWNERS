@@ -59,3 +59,5 @@
 /test/gateway-m1b11.test.js @KosherKev
 /test/gateway-m1b12.test.js @KosherKev
 /test/knowledge-scratch-pin.test.js @KosherKev
+/src/capability-v2.js @KosherKev
+/test/gateway-mcphost.test.js @KosherKev

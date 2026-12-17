@@ -116,6 +116,10 @@
       "path": "src/gateway/lockpaths.js"
     },
     {
+      "name": "gateway/mcphost",
+      "path": "src/gateway/mcphost.js"
+    },
+    {
       "name": "gateway/merge",
       "path": "src/gateway/merge.js"
     },

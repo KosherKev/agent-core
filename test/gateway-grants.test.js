@@ -426,11 +426,11 @@ test('src/gateway/grants.js imports node: modules only and has no path literals,
   for (const bad of ['/ho' + 'me/', '/Us' + 'ers/', 'node:net', 'node:http', 'node:https', 'node:dgram', 'listen(', 'fetch(']) assert.ok(!src.includes(bad), bad);
 });
 
-test('every module under src/gateway/ imports only src/gateway, src/grant, src/ledger, src/validators.js, src/self-model.js or node: (the unlocked ones are listed by the LOG)', () => {
+test('every module under src/gateway/ imports only src/gateway, src/grant, src/ledger, src/validators.js, src/self-model.js, src/capability-v2.js or node: (the unlocked ones are listed by the LOG)', () => {
   const dir = new URL('../src/gateway/', import.meta.url);
   for (const f of readdirSync(dir)) {
     const src = readFileSync(new URL(f, dir), 'utf8');
-    for (const m of src.matchAll(/from '(\.[^']+)'/g)) assert.ok(/^\.\/[a-z-]+\.js$|^\.\.\/(grant|ledger)\/index\.js$|^\.\.\/validators\.js$|^\.\.\/self-model\.js$/.test(m[1]), `${f}: ${m[1]}`);
+    for (const m of src.matchAll(/from '(\.[^']+)'/g)) assert.ok(/^\.\/[a-z-]+\.js$|^\.\.\/(grant|ledger)\/index\.js$|^\.\.\/validators\.js$|^\.\.\/self-model\.js$|^\.\.\/capability-v2\.js$/.test(m[1]), `${f}: ${m[1]}`);
   }
 });
 
