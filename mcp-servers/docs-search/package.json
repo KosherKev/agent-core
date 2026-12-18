@@ -1,0 +1,11 @@
+{
+  "name": "docs-search",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Read-only MCP server over one folder of Markdown docs (agent-core first connector). No dependencies.",
+  "main": "server.mjs",
+  "engines": {
+    "node": ">=22"
+  }
+}
