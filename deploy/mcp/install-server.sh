@@ -62,7 +62,8 @@ if [ -n "$ARG_SET" ]; then
   [[ "$ARG" =~ ^/opt/agent-docs/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]] || die "--arg must be an absolute path under /opt/agent-docs/ (letters, digits and ._- only, no trailing /)"
   [[ "$ARG" != *..* ]] || die "--arg must not hold .."
   [ -d "$ARG" ] && [ ! -L "$ARG" ] && [ "$(realpath -e "$ARG")" = "$ARG" ] || die "--arg $ARG must be a real directory with no symlink in its path"
-  [ -z "$(find "$ARG" \( ! -user root -o -perm /022 \) -print -quit)" ] || die "everything under --arg must be root-owned and not group or world writable"
+  # A symlink's own mode is always 0777, so links are held only to root ownership (the server never follows them).
+  [ -z "$(find "$ARG" \( ! -user root -o \( ! -type l -perm /022 \) \) -print -quit)" ] || die "everything under --arg must be root-owned and not group or world writable"
   ARGS=" $ARG"
 fi
 
