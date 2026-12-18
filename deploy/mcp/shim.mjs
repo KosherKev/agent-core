@@ -5,19 +5,24 @@
 // bridges bytes both ways, and kills the child when the connection drops. A second connection while one is
 // open gets one JSON-RPC error line and is closed. The gateway (src/gateway/mcphost.js) retries on exactly that line,
 // byte for byte, so do not change its wording.
-// Usage: node shim.mjs <runtime> <server entry file>
+// Usage: node shim.mjs <runtime> <server entry file> [<server argument>]
+// The optional third value (install-server.sh --arg, for example a docs folder) is passed to the server as its one
+// argument. It must be an absolute path; anything more is refused.
 import net from 'node:net';
 import { spawn } from 'node:child_process';
-const [runtime, entry] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const [runtime, entry, arg] = args;
 const log = (m) => process.stderr.write(`shim: ${m}\n`);
-if (!runtime?.startsWith('/') || !entry?.startsWith('/')) { log('usage: shim.mjs <absolute runtime> <absolute entry>'); process.exit(2); }
+if (args.length > 3 || !runtime?.startsWith('/') || !entry?.startsWith('/') || (args.length === 3 && !arg.startsWith('/'))) {
+  log('usage: shim.mjs <absolute runtime> <absolute entry> [<absolute server argument>]'); process.exit(2);
+}
 if (process.env.LISTEN_FDS !== '1' || process.env.LISTEN_PID !== String(process.pid)) { log('no socket from systemd (LISTEN_FDS/LISTEN_PID); refusing'); process.exit(3); }
 let busy = false;
 const server = net.createServer({ pauseOnConnect: true }, (sock) => {
   if (busy) { log('second connection refused'); sock.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32000, message: 'busy: one session at a time' } }) + '\n'); return; }
   busy = true;
   // fd 3 is the listening socket: replace it with /dev/null in the child ('ignore'), and pass an empty environment.
-  const child = spawn(runtime, [entry], { stdio: ['pipe', 'pipe', 'inherit', 'ignore'], env: {}, cwd: '/' });
+  const child = spawn(runtime, arg === undefined ? [entry] : [entry, arg], { stdio: ['pipe', 'pipe', 'inherit', 'ignore'], env: {}, cwd: '/' });
   log(`session start, child pid ${child.pid}`);
   let done = false;
   const end = (why) => {
