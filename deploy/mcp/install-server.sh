@@ -2,7 +2,7 @@
 # agent-core MCP host: the one-command root install of one pinned local MCP server (MCP host spec 4.1, build spec 4.8).
 #
 #   install-server.sh install --id <server_id> --uid <uid> --tree <built dir> --entry <file in the tree> --manifest <manifest.json>
-#                             [--runtime /opt/agent-core-node] [--lockfile package-lock.json]
+#                             [--runtime /opt/agent-core-node] [--lockfile package-lock.json] [--arg /opt/agent-docs/<dir>]
 #   install-server.sh egress-on <uid>     put the owner REJECT rules back (they do not survive a reboot)
 #
 # Run as root, by hand, on the Linux host where the gateway runs. It never installs dependencies: build the tree on a
@@ -10,6 +10,9 @@
 # (server_id, pinned_commit, lockfile_sha256), copies it root-owned to /opt/agent-mcp/<id>/<commit>/, installs the shim
 # by its sha256, renders the socket and server units, the socket directory and the egress rules, and starts the socket.
 # It writes nothing under the repo's config/: the registry entry and the manifest store are hand-written, locked files.
+# --arg is the docs folder setting: one path given to the server as its argument (the shim passes it on). It is accepted
+# only as a real, root-owned directory under /opt/agent-docs/ with letters, digits and ._- in its name, so it can never
+# point outside the docs folder or carry anything a unit file would read as more than one path.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 die() { echo "install-server: $*" >&2; exit 1; }
@@ -35,11 +38,11 @@ case "$cmd" in
   *) die "usage: install-server.sh install --id ... | egress-on <uid> (see the top of this file)" ;;
 esac
 
-ID= UIDN= TREE= ENTRY= MANIFEST= RUNTIME=/opt/agent-core-node LOCKFILE=package-lock.json
+ID= UIDN= TREE= ENTRY= MANIFEST= RUNTIME=/opt/agent-core-node LOCKFILE=package-lock.json ARG= ARG_SET=
 while [ $# -gt 0 ]; do
   case "$1" in
     --id) ID="$2" ;; --uid) UIDN="$2" ;; --tree) TREE="$2" ;; --entry) ENTRY="$2" ;; --manifest) MANIFEST="$2" ;;
-    --runtime) RUNTIME="$2" ;; --lockfile) LOCKFILE="$2" ;;
+    --runtime) RUNTIME="$2" ;; --lockfile) LOCKFILE="$2" ;; --arg) ARG="$2"; ARG_SET=1 ;;
     *) die "unknown argument $1" ;;
   esac
   shift 2 || die "$1 needs a value"
@@ -54,6 +57,15 @@ done
 [ -d "$TREE" ] && [ ! -L "$TREE" ] || die "--tree must be a directory (not a symlink)"
 [ -f "$TREE/$ENTRY" ] && [ ! -L "$TREE/$ENTRY" ] || die "the entry file $ENTRY is not a regular file in the tree"
 [ -f "$MANIFEST" ] || die "--manifest must be a file"
+ARGS=
+if [ -n "$ARG_SET" ]; then
+  [[ "$ARG" =~ ^/opt/agent-docs/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]] || die "--arg must be an absolute path under /opt/agent-docs/ (letters, digits and ._- only, no trailing /)"
+  [[ "$ARG" != *..* ]] || die "--arg must not hold .."
+  [ -d "$ARG" ] && [ ! -L "$ARG" ] && [ "$(realpath -e "$ARG")" = "$ARG" ] || die "--arg $ARG must be a real directory with no symlink in its path"
+  # A symlink's own mode is always 0777, so links are held only to root ownership (the server never follows them).
+  [ -z "$(find "$ARG" \( ! -user root -o \( ! -type l -perm /022 \) \) -print -quit)" ] || die "everything under --arg must be root-owned and not group or world writable"
+  ARGS=" $ARG"
+fi
 
 # Users and groups: made by hand beforehand, so a typo cannot create a new account.
 getent group agentgw-mcp >/dev/null || die "group agentgw-mcp is missing (it holds the gateway user only)"
@@ -91,7 +103,7 @@ DEST="/opt/agent-mcp/$ID/$COMMIT"
 [ -z "$(find "$TREE" -type l -lname '/*' -print -quit)" ] || die "the tree has a symlink to an absolute path; refusing"
 [ -z "$(find "$TREE" -type l -lname '*..*' -print -quit)" ] || die "the tree has a symlink that climbs with ..; refusing"
 
-echo "installing server $ID (uid $UIDN) at commit $COMMIT, lockfile sha256 $LOCK_SHA"
+echo "installing server $ID (uid $UIDN) at commit $COMMIT, lockfile sha256 $LOCK_SHA${ARG_SET:+, argument $ARG}"
 SHIMSHA=$(sha256sum "$HERE/shim.mjs" | cut -d' ' -f1)
 install -d -o root -g root -m 0755 /opt/agent-mcp /opt/agent-mcp/bin /opt/agent-mcp/shim "/opt/agent-mcp/shim/$SHIMSHA" "/opt/agent-mcp/$ID"
 install -o root -g root -m 0644 "$HERE/shim.mjs" "/opt/agent-mcp/shim/$SHIMSHA/shim.mjs"
@@ -103,7 +115,7 @@ find "$DEST.tmp" -type f -exec chmod 0644 {} +
 mv "$DEST.tmp" "$DEST"
 [ -z "$(find /opt/agent-mcp -perm /022 ! -type l -print -quit)" ] || die "something under /opt/agent-mcp is group or world writable"
 
-render() { sed -e "s|@ID@|$ID|g" -e "s|@UID@|$UIDN|g" -e "s|@SHIMSHA@|$SHIMSHA|g" -e "s|@COMMIT@|$COMMIT|g" -e "s|@ENTRY@|$ENTRY|g" -e "s|@RUNTIME@|$RUNTIME|g" "$1"; }
+render() { sed -e "s|@ID@|$ID|g" -e "s|@UID@|$UIDN|g" -e "s|@SHIMSHA@|$SHIMSHA|g" -e "s|@COMMIT@|$COMMIT|g" -e "s|@ENTRY@|$ENTRY|g" -e "s|@RUNTIME@|$RUNTIME|g" -e "s|@ARGS@|$ARGS|g" "$1"; }
 install -d -o root -g root -m 0755 "/var/lib/agent-mcp" "/var/lib/agent-mcp/$ID"
 install -o root -g root -m 0644 "$HERE/agent-mcp.tmpfiles.conf" /etc/tmpfiles.d/agent-mcp.conf
 printf 'd /run/agent-mcp/%s 0750 root agentgw-mcp -\n' "$ID" > "/etc/tmpfiles.d/agent-mcp-$ID.conf"

@@ -67,3 +67,6 @@
 /test/ledger-capability.test.js @KosherKev
 /test/capability-v2-functions.test.js @KosherKev
 /test/capability-v2-schemas.test.js @KosherKev
+/mcp-servers/ @KosherKev
+/test/docs-search.test.js @KosherKev
+/test/mcp-deploy.test.js @KosherKev

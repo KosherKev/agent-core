@@ -14,7 +14,8 @@ After=agent-mcp-egress@@UID@.service
 Type=simple
 User=agentmcp-@ID@
 Group=agentmcp-@ID@
-ExecStart=@RUNTIME@ /opt/agent-mcp/shim/@SHIMSHA@/shim.mjs @RUNTIME@ /opt/agent-mcp/@ID@/@COMMIT@/@ENTRY@
+# After the entry comes nothing, or one space and the checked --arg path (the docs folder); the shim passes it to the server.
+ExecStart=@RUNTIME@ /opt/agent-mcp/shim/@SHIMSHA@/shim.mjs @RUNTIME@ /opt/agent-mcp/@ID@/@COMMIT@/@ENTRY@@ARGS@
 WorkingDirectory=/
 UMask=0077
 Restart=no
