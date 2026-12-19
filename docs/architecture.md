@@ -24,7 +24,7 @@ Sources: `README.md`, `src/gateway/cli.js` (usage text), `docs/gateway.md` ("Wha
 
 **openPullRequest.** From the latest push record the gateway finds or opens a non-draft pull request with a fixed title and a body it generates itself. Nothing in the request comes from the runner except the run id.
 
-**Merge decision and its seven checks.** `requestMerge` builds every fact from GitHub and the gateway's own records, never from caller input, and always lists all seven checks: `run`, `pr`, `up_to_date`, `checks`, `locked_paths`, `risk_tier`, `overseer`. All must pass for `eligible`. `locked_paths` matches the changed files against `.github/locked-paths.txt` as read at the pull request's base commit; `risk_tier` uses `config/risk-tiers.json`, and `high` and `payments` never qualify. Each call appends a decision line to `<runs_dir>/<run_id>.merges.jsonl`.
+**Merge decision and its eight checks.** `requestMerge` builds every fact from GitHub and the gateway's own records, never from caller input, and always lists all eight checks: `run`, `pr`, `up_to_date`, `checks`, `locked_paths`, `risk_tier`, `context_paths`, `overseer`. All must pass for `eligible`. `locked_paths` matches the changed files against `.github/locked-paths.txt` as read at the pull request's base commit; `risk_tier` uses `config/risk-tiers.json`, and `high` and `payments` never qualify; `context_paths` refuses any change to a file agents read as instructions (`config/agent-context-paths.json`, the gateway's installed copy), which is merged by hand. Each call appends a decision line to `<runs_dir>/<run_id>.merges.jsonl`.
 
 **Overseer.** `requestReview` sends a separate model the exact diff of the pushed head, the grant's scope and the approved task spec, under a constant system prompt in `src/gateway/overseer.js`, and records `approve` or `block` in `<runs_dir>/<run_id>.reviews.jsonl`. The overseer's vendor must differ from the vendors that write the code (declared in `overseer.runner_vendors`). Its spend has a monthly cap kept apart from task budgets. The `overseer` check is ok only for an approval of exactly the pushed head, made against the current spec, within `overseer.review_ttl_seconds`.
 
@@ -58,7 +58,7 @@ Sources: `docs/gateway.md` ("Trust boundary", "What doctor can and cannot prove"
 4. **Push.** `pushBranch` verifies the bundle against the grant and pushes `task/<task_id>`. Code owner: `src/gateway/push.js`. Record: `<run_id>.pushes.jsonl`.
 5. **Pull request.** `openPullRequest` finds or opens the pull request. Code owner: `src/gateway/api.js`, `src/gateway/github.js`. Record: an `openPullRequest` line in `<run_id>.merges.jsonl`.
 6. **Review.** `requestReview` asks the overseer about the pushed head and the approved spec. Code owner: `src/gateway/overseer.js`. Record: `<run_id>.reviews.jsonl` and `overseer-spend.jsonl`.
-7. **Decision.** `requestMerge` evaluates the seven checks. Code owner: `src/gateway/merge.js`, with `src/gateway/lockpaths.js` and `src/gateway/risk.js`. Record: a `requestMerge` line in `<run_id>.merges.jsonl`.
+7. **Decision.** `requestMerge` evaluates the eight checks. Code owner: `src/gateway/merge.js`, with `src/gateway/lockpaths.js`, `src/gateway/risk.js` and `src/gateway/context-paths.js`. Record: a `requestMerge` line in `<run_id>.merges.jsonl`.
 8. **Merge or refusal.** In `off` and `dry_run` the decision is the end. In `live` for a listed repo with no hold and under the cap, `liveMerge` runs its second decision, `merge_attempt`, the merge call and `merge_result` (above). Code owner: `src/gateway/merge.js`. Record: `merge_attempt` and `merge_result` lines in `<run_id>.merges.jsonl`. A refusal is returned with a code and, for a decision, a logged line.
 9. **Afterwards.** The gateway user reads `agent merge:report`, resolves any unknown outcome with `agent merge:resolve`, and reverts by hand if needed; the gateway has no revert.
 
@@ -83,7 +83,7 @@ Sources: `src/gateway/config.js`, `src/gateway/api.js`, `docs/gateway.md` ("Mode
 
 ## Known limits
 
-- The overseer is a model. An approval is not a proof that a change is correct or safe; it is one check among seven.
+- The overseer is a model. An approval is not a proof that a change is correct or safe; it is one check among eight.
 - A change is not reviewable, and is blocked without a model call, when a file has no `patch` in GitHub's compare answer (binary or too large), when it has 300 or more files, or when the diff is over `overseer.max_diff_bytes`.
 - A free-priced model id counts as zero cost against the overseer's monthly cap, so it is refused unless `overseer.allow_free_model` is true.
 - The gateway has no caller identity: anyone in the runner group can call any method on any open run it can name.

@@ -8,7 +8,7 @@ import { validateConfig, defaultConfig } from '../src/gateway/config.js';
 import { evaluate, buildPrBody, prTitle, latestPush } from '../src/gateway/merge.js';
 import { METHODS } from '../src/gateway/api.js';
 
-const ALL = ['run', 'pr', 'up_to_date', 'checks', 'locked_paths', 'risk_tier', 'overseer'];
+const ALL = ['run', 'pr', 'up_to_date', 'checks', 'locked_paths', 'risk_tier', 'context_paths', 'overseer'];
 async function decide(opts) { const s = await mergeScenario(opts); try { return { r: await s.call('requestMerge', { run_id: 'r1' }), s }; } finally { await s.close(); } }
 const only = (r, ...names) => assert.deepEqual(failed(r).filter((n) => n !== 'overseer'), names, JSON.stringify(r.result?.checks));
 
@@ -38,7 +38,7 @@ for (const [name, mutate, detail] of [
   const { r } = await decide({ world: w });
   assert.equal(r.ok, true); assert.equal(r.result.eligible, false);
   assert.equal(check(r, 'pr').ok, false); assert.match(check(r, 'pr').detail, detail);
-  assert.equal(r.result.checks.length, 7);
+  assert.equal(r.result.checks.length, 8);
 });
 
 // ---------- c. up_to_date ----------
@@ -160,7 +160,7 @@ test('requestMerge: an unknown or ended run is run_not_open; an expired grant fa
   try {
     const r = await off.call('requestMerge', { run_id: 'r1' });
     assert.equal(r.ok, true); assert.equal(r.result.eligible, false); assert.match(check(r, 'run').detail, /merge_mode_off/);
-    assert.equal(r.result.checks.length, 7); assert.equal(off.fake.requests.length, 0, 'off must not call GitHub');
+    assert.equal(r.result.checks.length, 8); assert.equal(off.fake.requests.length, 0, 'off must not call GitHub');
     assert.equal((await off.call('openPullRequest', { run_id: 'r1' })).error.code, 'merge_off');
   } finally { await off.close(); }
   const clock = { t: Date.now() };
@@ -183,7 +183,7 @@ test('evaluate (pure): an expired grant or an exceeded budget fails the run chec
 // ---------- no push record, wrong repo ----------
 test('requestMerge: no push record, or a record that does not match the grant, refuses every check', async () => {
   let { r } = await decide({ noRecord: true });
-  assert.equal(r.ok, true); assert.equal(r.result.eligible, false); assert.equal(r.result.checks.length, 7);
+  assert.equal(r.ok, true); assert.equal(r.result.eligible, false); assert.equal(r.result.checks.length, 8);
   ({ r } = await decide({ rec: { repo: 'acme/other' } })); assert.equal(r.result.eligible, false);
   ({ r } = await decide({ rec: { branch: 'task/other' } })); assert.equal(r.result.eligible, false);
 });
@@ -214,7 +214,7 @@ for (const [name, ov, klass] of [
 });
 test('requestMerge: every GitHub call failing still returns a full decision (eligible false), not an error', async () => {
   const { r } = await decide({ override: () => ({ status: 500, body: {} }) });
-  assert.equal(r.ok, true); assert.equal(r.result.eligible, false); assert.equal(r.result.checks.length, 7);
+  assert.equal(r.ok, true); assert.equal(r.result.eligible, false); assert.equal(r.result.checks.length, 8);
   assert.ok(r.result.checks.filter((c) => c.name !== 'run' && c.name !== 'overseer').every((c) => !c.ok));
 });
 test('requestMerge: a wrongly shaped answer (not what GitHub documents) refuses instead of guessing', async () => {
@@ -235,7 +235,7 @@ test('merges.jsonl: one 0600 line per call with every fact used; the token is no
     assert.equal(e.kind, 'requestMerge'); assert.equal(e.mode, 'dry_run'); assert.equal(e.pr, 7); assert.equal(e.head_sha, HEAD); assert.equal(e.base_sha, TIP); assert.equal(e.default_tip, TIP); assert.equal(e.mergeable_state, 'clean');
     assert.equal(e.eligible, true); assert.equal(e.would_merge, false); assert.deepEqual(e.paths, [{ path: 'docs/a.md', tier: 'low' }]);
     assert.deepEqual(e.check_runs.map((c) => [c.name, c.conclusion, c.app_id]), [['protect-locked-paths', 'success', 15368], ['tests', 'success', 15368]]);
-    assert.equal(e.checks.length, 7); assert.ok(typeof e.ts === 'string' && e.run_id === 'r1');
+    assert.equal(e.checks.length, 8); assert.ok(typeof e.ts === 'string' && e.run_id === 'r1');
     for (const f of allFiles(s.t.home)) assert.ok(f.path.endsWith('credentials.json') || !f.text.includes(TOKEN.slice(4, 30)), f.path);
     assert.ok(!JSON.stringify([r1, r2, s.m.logs]).includes(TOKEN.slice(4, 30)));
     // the token was sent to GitHub only as a Bearer header

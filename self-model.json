@@ -84,6 +84,10 @@
       "path": "src/gateway/config.js"
     },
     {
+      "name": "gateway/context-paths",
+      "path": "src/gateway/context-paths.js"
+    },
+    {
       "name": "gateway/credentials",
       "path": "src/gateway/credentials.js"
     },

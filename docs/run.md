@@ -62,7 +62,7 @@ The docs-search manifests and registry entries in `config/capabilities/` and `co
 
 | Code | Meaning |
 |---|---|
-| 0 | the final decision is eligible with all seven checks ok |
+| 0 | the final decision is eligible with all eight checks ok |
 | 1 | failed (build, scope check, review error, a failing check, CI timeout) |
 | 2 | refused before or at `openRun` (task rule, doctor, lock, gateway unreachable, grant not approved) |
 | 3 | blocked: the overseer blocked, a merge hold is set, or the daily cap is reached |

@@ -71,3 +71,4 @@ mcp-servers/
 test/docs-search.test.js
 test/mcp-deploy.test.js
 test/capability-config.test.js
+test/gateway-context-paths.test.js

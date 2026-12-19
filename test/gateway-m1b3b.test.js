@@ -39,7 +39,7 @@ test('revoking the approval while a run is open: the next pushBranch, openPullRe
     const r = await s.call('requestMerge', { run_id: 'r1' });
     assert.equal(r.ok, true); assert.equal(r.result.eligible, false); assert.equal(r.result.would_merge, false);
     assert.equal(check(r, 'run').ok, false); assert.match(check(r, 'run').detail, /grant_revoked/);
-    assert.equal(r.result.checks.length, 7);
+    assert.equal(r.result.checks.length, 8);
     const lines = s.lines(); assert.equal(lines.length, n + 1);
     assert.equal(lines.at(-1).eligible, false); assert.match(lines.at(-1).checks.find((c) => c.name === 'run').detail, /grant_revoked/);
     // nothing on the revoked run reached GitHub after the revoke, and nothing else was recorded

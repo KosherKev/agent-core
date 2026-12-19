@@ -17,6 +17,7 @@ import { createGithubClient } from './github.js';
 import { gatherFacts, evaluate, latestPush, recordMerge, buildPrBody, prTitle, liveMerge } from './merge.js';
 import { readHold } from './mergelog.js';
 import { loadRiskTable } from './risk.js';
+import { loadContextPaths } from './context-paths.js';
 import { buildMessages, parseVerdict, reasonShape, diffText, runnerProviders, recordReview, readReviews, readClears, countedReviews, overseerCheck, readGrantSpec, createOverseerSpend, worstCase, sha256, MAX_TOKENS } from './overseer.js';
 
 
@@ -52,11 +53,12 @@ function pick(o, keys) { const out = {}; for (const k of keys) if (o && o[k] !==
  * `transport` is the injectable provider HTTP function (tests only; the default is the real client inside proxy.js).
  * handle(request) -> response; it never throws. Every response (ok or error) for a known run carries `budget`.
  */
-export function createGatewayApi({ config, store, runs, credentials, priceTable, now = Date.now, transport, log = () => {}, makeSink, access = 'kernel-permissions', layoutInfo = () => ({}), approvals, pusher, github, riskTable, specDeps, mono = () => process.hrtime.bigint(), mergeDeps = {}, mcpDeps = {}, instanceId = randomBytes(16).toString('hex'), requestCacheMax = config.request_cache_max ?? 1024 }) {
+export function createGatewayApi({ config, store, runs, credentials, priceTable, now = Date.now, transport, log = () => {}, makeSink, access = 'kernel-permissions', layoutInfo = () => ({}), approvals, pusher, github, riskTable, contextPaths, specDeps, mono = () => process.hrtime.bigint(), mergeDeps = {}, mcpDeps = {}, instanceId = randomBytes(16).toString('hex'), requestCacheMax = config.request_cache_max ?? 1024 }) {
   const redact = makeRedactor(credentials.secrets());
   const git = pusher ?? createPusher({ config, credentials, redact, log, now });
   const gh = github ?? createGithubClient({ config, credentials });
   const risk = riskTable === undefined ? loadRiskTable().table : riskTable;
+  const ctxPaths = contextPaths === undefined ? loadContextPaths().list : contextPaths;
   const open = new Map(); // run_id -> { meter, reservations: Map, inflight }
   // Bounded LRU of modelCall records, keyed run_id + request_id: { fp, done, settled }. In-flight entries are never evicted; a settled entry is evicted
   // only once its outcome is persisted, and a miss falls back to that persisted record, so eviction can never cause a second reservation or settlement.
@@ -529,6 +531,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       if (r.merging) throw new RequestError('busy', 'a pull request or merge request is already in progress on this run');
       r.merging = true; r.inflight += 1;
       const ghFail = (e) => new RequestError('github_error', `GitHub request failed: ${typeof e?.kind === 'string' ? e.kind : 'error'}`);
+      const capCalls = () => { try { return store.read(r.grant).capability_calls ?? null; } catch { return 'unreadable'; } };
       try {
         const owner = rec.repo.split('/')[0];
         let pulls; try { pulls = await gh.listOpenPulls(rec.repo, owner, rec.branch); } catch (e) { throw ghFail(e); }
@@ -538,7 +541,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         if (!pr) {
           let info; try { info = await gh.getRepo(rec.repo); } catch (e) { throw ghFail(e); }
           if (typeof info?.default_branch !== 'string' || !info.default_branch) throw new RequestError('github_error', 'GitHub request failed: bad_shape');
-          try { pr = await gh.createPull(rec.repo, { title: prTitle(r.grant.task_id, p.run_id), head: rec.branch, base: info.default_branch, body: buildPrBody(rec) }); } catch (e) { throw ghFail(e); }
+          try { pr = await gh.createPull(rec.repo, { title: prTitle(r.grant.task_id, p.run_id), head: rec.branch, base: info.default_branch, body: buildPrBody(rec, capCalls()) }); } catch (e) { throw ghFail(e); }
           created = true;
         }
         if (!Number.isSafeInteger(pr?.number)) throw new RequestError('github_error', 'GitHub request failed: bad_shape');
@@ -572,6 +575,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       if (countedReviews(readReviews(config.runs_dir, p.run_id), readClears(config.runs_dir, p.run_id)) >= ov.max_reviews_per_run) throw new RequestError('review_cap', 'the review limit for this run is reached; a human must clear it (agent review:clear); refusing');
       r.merging = true; r.reviewing = true; r.inflight += 1;
       const ghFail = (e) => new RequestError('github_error', `GitHub request failed: ${typeof e?.kind === 'string' ? e.kind : 'error'}`);
+      const capCalls = () => { try { return store.read(r.grant).capability_calls ?? null; } catch { return 'unreadable'; } };
       try {
         const owner = rec.repo.split('/')[0];
         let pulls; try { pulls = await gh.listOpenPulls(rec.repo, owner, rec.branch); } catch (e) { throw ghFail(e); }
@@ -649,7 +653,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
           const repoOk = rec && r.grant.scope?.repos?.includes(rec.repo) && rec.branch === `task/${r.grant.task_id}`;
           const facts = evalMode === 'dry_run' && repoOk && !run0.grant_revoked && !run0.grant_expired ? await gatherFacts({ gh, rec }) : null;
           const ov = overseerCheck({ spec: readGrantSpec({ grantsDir: config.grants_dir, grant: r.grant, ...(specDeps ?? {}) }), rec: repoOk ? rec : null, reviews: readReviews(config.runs_dir, p.run_id), clears: readClears(config.runs_dir, p.run_id), now: now(), ttlSeconds: config.overseer.review_ttl_seconds });
-          const d = evaluate({ mode: evalMode, modeLabel: mode === 'live' || cfgMode !== 'live' ? mode : (!rec0 ? 'dry_run (live configured, no push record)' : hold ? 'dry_run (live configured, merge hold)' : 'dry_run (live configured, repo not listed)'), run: run0, rec: repoOk ? rec : null, facts, cfg: config.github, riskTable: risk, grant: r.grant, overseer: ov });
+          const d = evaluate({ mode: evalMode, modeLabel: mode === 'live' || cfgMode !== 'live' ? mode : (!rec0 ? 'dry_run (live configured, no push record)' : hold ? 'dry_run (live configured, merge hold)' : 'dry_run (live configured, repo not listed)'), run: run0, rec: repoOk ? rec : null, facts, cfg: config.github, riskTable: risk, contextPaths: ctxPaths, grant: r.grant, overseer: ov });
           return { rec, run0, repoOk, facts, d };
         };
         const first = await decide();

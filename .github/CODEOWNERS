@@ -71,3 +71,4 @@
 /test/docs-search.test.js @KosherKev
 /test/mcp-deploy.test.js @KosherKev
 /test/capability-config.test.js @KosherKev
+/test/gateway-context-paths.test.js @KosherKev

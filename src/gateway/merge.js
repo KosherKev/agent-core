@@ -2,6 +2,7 @@ import { readFileSync, appendFileSync, chmodSync, openSync, closeSync, fsyncSync
 import { join } from 'node:path';
 import { parseLocked, isLocked } from './lockpaths.js';
 import { tierOf, highestTier } from './risk.js';
+import { contextRuleFor } from './context-paths.js';
 import { priceKey } from './prices.js';
 import { priceFor } from '../grant/index.js';
 import { readHold, writeHold, scanMerges, countForDay, dayKey } from './mergelog.js';
@@ -12,7 +13,7 @@ import { readHold, writeHold, scanMerges, countForDay, dayKey } from './mergelog
  * never an exception, so the decision is always returned. Nothing here uses caller input except the run id.
  */
 
-export const MERGE_CHECKS = Object.freeze(['run', 'pr', 'up_to_date', 'checks', 'locked_paths', 'risk_tier', 'overseer']);
+export const MERGE_CHECKS = Object.freeze(['run', 'pr', 'up_to_date', 'checks', 'locked_paths', 'risk_tier', 'context_paths', 'overseer']);
 const SHA = /^[0-9a-f]{40,64}$/;
 const OK_NON_REQUIRED = new Set(['success', 'neutral', 'skipped']);
 const MAX_FILES = 300;
@@ -45,10 +46,21 @@ export function recordMerge(runsDir, runId, rec) {
 }
 
 /** The PR body, generated entirely by the gateway: shas, sanitised paths in a fence nothing inside can close, and a fixed line. */
-export function buildPrBody({ head_sha, base_sha, changed_paths }) {
+export function buildPrBody({ head_sha, base_sha, changed_paths }, capabilityCalls = null) {
   const shown = changed_paths.slice(0, 200).map((p) => sanitize(p, 200));
   const more = changed_paths.length > 200 ? `(${changed_paths.length - 200} more paths not shown)` : '';
-  return [`Head: ${head_sha}`, `Base: ${base_sha}`, `Changed paths (${changed_paths.length}):`, '```', ...shown, '```', more, 'Opened by the agent-core gateway; not reviewed by a human.'].filter((l) => l !== '').join('\n');
+  return [`Head: ${head_sha}`, `Base: ${base_sha}`, `Changed paths (${changed_paths.length}):`, '```', ...shown, '```', more, capabilityLine(capabilityCalls), 'Opened by the agent-core gateway; not reviewed by a human.'].filter((l) => l !== '').join('\n');
+}
+/**
+ * The PR body line naming the capabilities this task's grant used, from the gateway's own ledger: { name: count } (grant total, all runs).
+ * No calls, or no ledger answer passed: no line. The string 'unreadable': the ledger could not be read, said so (never silently dropped).
+ */
+export function capabilityLine(calls) {
+  if (calls === 'unreadable') return 'Capability calls: unknown (the grant ledger could not be read).';
+  if (!calls || typeof calls !== 'object') return '';
+  const items = Object.entries(calls).filter(([, n]) => Number.isSafeInteger(n) && n > 0).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).slice(0, 20);
+  if (!items.length) return '';
+  return `Capability calls (this task's grant, all runs): ${items.map(([k, n]) => `${sanitize(k, 160)} ${n}`).join(', ')}.`;
 }
 const idSafe = (s) => String(s).replace(/[^A-Za-z0-9._:-]/g, '?').slice(0, 100);
 export const prTitle = (taskId, runId) => `Task ${idSafe(taskId)} (run ${idSafe(runId)})`;
@@ -107,10 +119,11 @@ function comparePaths(compare) {
 }
 
 /**
- * evaluate({ mode, run, rec, facts, cfg, riskTable, grant }) -> { eligible, would_merge, mode, checks, pr, log }
- * run: { open, grant_revoked?, grant_expired, budget_ok }. cfg: { required_checks, checks_app_id }. Pure: no I/O.
+ * evaluate({ mode, run, rec, facts, cfg, riskTable, contextPaths, grant }) -> { eligible, would_merge, mode, checks, pr, log }
+ * run: { open, grant_revoked?, grant_expired, budget_ok }. cfg: { required_checks, checks_app_id }. contextPaths: the agent-read list
+ * (context-paths.js), or null when it did not load (the check then fails). Pure: no I/O.
  */
-export function evaluate({ mode, modeLabel = mode, run, rec, facts, cfg, riskTable, grant, overseer = { ok: false, detail: 'not_reviewed' } }) {
+export function evaluate({ mode, modeLabel = mode, run, rec, facts, cfg, riskTable, contextPaths = null, grant, overseer = { ok: false, detail: 'not_reviewed' } }) {
   const checks = [];
   const off = mode !== 'dry_run';
   const why = [];
@@ -220,6 +233,18 @@ export function evaluate({ mode, modeLabel = mode, run, rec, facts, cfg, riskTab
       detail = ok ? `highest tier ${top}` : (top === 'high' || top === 'payments') ? `highest tier ${top} is never merged by the gateway` : `highest tier ${top} is not in the grant's allowed_risk_tiers`;
     }
     checks.push(res('risk_tier', ok, detail));
+  }
+  // g. context_paths: a change to a path agents read as instructions is never merged by the gateway (it is merged by hand)
+  {
+    let ok = false; let detail;
+    if (!contextPaths) detail = 'agent_context_list_unusable';
+    else if (cp.error) detail = `no_paths_${cp.error}`;
+    else {
+      const hit = cp.paths.filter((p) => contextRuleFor(contextPaths, p));
+      ok = hit.length === 0;
+      detail = ok ? 'no agent-read path changed' : `agent-read path changed (merge by hand): ${hit.slice(0, 5).map((p) => sanitize(p, 100)).join(', ')}${hit.length > 5 ? ` (+${hit.length - 5})` : ''}`;
+    }
+    checks.push(res('context_paths', ok, detail));
   }
   checks.push(res('overseer', overseer.ok === true, overseer.detail));
   const eligible = checks.every((c) => c.ok);

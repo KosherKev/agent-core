@@ -279,7 +279,7 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
         if (unclear) rep.needs_merge_report = true;
         return result(unclear ? EXIT.UNKNOWN : EXIT.LIVE, 'failed', { code: 'live_mode_seen', detail: 'a decision reported live mode; the loop stopped' });
       }
-      if (d.eligible === true && checks.length === 7 && failing.length === 0) return end(EXIT.OK, 'ok', null, { endOutcome: 'ok' });
+      if (d.eligible === true && checks.length === 8 && failing.length === 0) return end(EXIT.OK, 'ok', null, { endOutcome: 'ok' });
       const pending = decisionPending(failing);
       if (!pending) return end(EXIT.FAILED, 'failed', { code: 'not_eligible', detail: `failing checks: ${failing.map((c) => c.name).join(', ') || 'none'}` }, { endOutcome: 'failed' });
       if (k === config.ci_max_decisions) return end(EXIT.FAILED, 'failed', { code: 'ci_timeout', detail: failing.some((c) => c.name === 'pr') ? 'the pull request lookup did not succeed in time' : 'the required checks did not finish in time' }, { endOutcome: 'failed' });

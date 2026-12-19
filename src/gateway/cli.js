@@ -27,6 +27,7 @@ import { makeRedactor } from './credentials.js';
 import { createApprovedGrants, approveGrant, preflightApprove, listApproved, revokeGrant, MAX_GRANT_FILE_BYTES, readSpecSource, storedSpecInfo, writeSpec, orphanSpecs, removeSpec } from './grants.js';
 import { validateAnyGrant } from '../validators.js';
 import { loadRiskTable } from './risk.js';
+import { loadContextPaths } from './context-paths.js';
 import { createOverseerSpend } from './overseer.js';
 import { createGithubClient } from './github.js';
 import { readdirSync } from 'node:fs';
@@ -62,7 +63,7 @@ export const EXIT = Object.freeze({ OK: 0, FAILED: 1, NOT_IMPLEMENTED: 2, USAGE:
  * Start the gateway process from config. deps are injectable for tests: { getPeerUid, transport, priceFile, now }.
  * Fails closed: a bad config, credential file or ledger directory throws before anything listens.
  */
-export async function startGateway({ home = agentHome(), getPeerUid, serverOpts = {}, transport, priceFile = DEFAULT_PRICE_FILE, riskFile, now = Date.now, log = () => {} } = {}) {
+export async function startGateway({ home = agentHome(), getPeerUid, serverOpts = {}, transport, priceFile = DEFAULT_PRICE_FILE, riskFile, contextFile, now = Date.now, log = () => {} } = {}) {
   const loaded = loadConfig(home);
   if (!loaded.valid) throw new Error(`config invalid: ${loaded.errors[0]}`);
   const config = loaded.config;
@@ -74,6 +75,8 @@ export async function startGateway({ home = agentHome(), getPeerUid, serverOpts 
   if (!table) throw new Error(`price table unusable: ${error}`);
   const risk = loadRiskTable(riskFile);
   if (!risk.table) throw new Error(`risk table unusable: ${risk.error}`);
+  const ctx = loadContextPaths(contextFile);
+  if (!ctx.list) throw new Error(`agent context list unusable: ${ctx.error}`);
   const liveProblems = liveStartProblems({ config, credentials, priceTable: table, riskTable: risk.table });
   if (liveProblems.length) throw new Error(`config invalid: ${liveProblems.join('; ')}`);
   const store = createFileLedgerStore(config.ledger_dir, { now });
@@ -89,7 +92,7 @@ export async function startGateway({ home = agentHome(), getPeerUid, serverOpts 
     if (r.ok || !grantsDirMissing(config.grants_dir)) return r;
     return { ok: false, reason: 'the approved-grants directory is missing on the gateway', missing: true, log: `openRun refused: the approved-grants directory is missing or not a directory: ${config.grants_dir} (create it as the gateway user, mode 0700)` };
   };
-  const api = createGatewayApi({ config, riskTable: risk.table, store, runs, credentials, priceTable: table, now, transport, access, layoutInfo, approvals, instanceId, log: (l) => log(redact(l)), makeSink: (runId) => createSpendSink(join(config.runs_dir, `${runId.replace(/:/g, '_')}.spend.jsonl`), redact) });
+  const api = createGatewayApi({ config, riskTable: risk.table, contextPaths: ctx.list, store, runs, credentials, priceTable: table, now, transport, access, layoutInfo, approvals, instanceId, log: (l) => log(redact(l)), makeSink: (runId) => createSpendSink(join(config.runs_dir, `${runId.replace(/:/g, '_')}.spend.jsonl`), redact) });
   const gw = createGatewayServer({ api, config, getPeerUid, log: (l) => log(redact(l)), ...serverOpts });
   await gw.start();
   return { gw, api, config };
