@@ -42,6 +42,7 @@ export function reportText(r) {
     L.push(`decision ${i + 1}${i === r.final_decision ? ' (final)' : ''}: mode ${d.mode} eligible ${d.eligible} would_merge ${d.would_merge} failing: ${d.failing.join(',') || 'none'}`);
     for (const f of d.failing_detail ?? []) L.push(`  - ${f.name}: ${f.detail}`);
   });
+  if (r.builder?.capability_calls) L.push(`capability calls: ${Object.entries(r.builder.capability_calls).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}`);
   L.push(`gateway calls: ${r.calls.map((c) => `${c.method}${c.code ? `:${c.code}` : ''}`).join(' ')}`);
   if (r.journal_errors) L.push(`journal write failures: ${r.journal_errors}`);
   for (const n of r.notes ?? []) L.push(`note: ${n}`);
