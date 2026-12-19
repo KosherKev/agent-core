@@ -192,8 +192,21 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
       }
       return { ok: false, kind: 'failed', code: 'transport', message: 'the model call failed' };
     };
-    const built = await runBuilder({ workdir, task: t, config, model, redact, rec: { attempt: (a, b, c) => attempt(a, b, c), issue: (c, s, d, f) => issue(c, s, d, f) } });
-    rep.builder = { status: built.status, steps: built.steps, tool_calls: built.tool_calls };
+    // A capability call (only when the grant lists capabilities): the hash comes from the grant, never from the model. Read-only calls,
+    // so a refused or failed one goes back to the model as an error; only a lost run or a used-up grant ends the build.
+    let cn = 0;
+    const capability = async (name, args) => {
+      const def = t.capabilities.find((c) => c.name === name);
+      cn += 1; const request_id = `${runId}:c${cn}`;
+      if (!def) return { ok: false, kind: 'error', code: 'capability_not_granted', message: 'not in this run\'s grant', request_id };
+      const r = await call('call_capability', { run_id: runId, request_id, capability: name, definition_hash: def.definition_hash, arguments: args });
+      if (r.transport) return { ok: false, kind: 'error', code: 'transport', message: 'the capability call got no answer from the gateway', request_id };
+      if (r.ok) return { ok: true, result: r.result, request_id };
+      const { code, message } = r.error;
+      return { ok: false, kind: GRANT_CODES.has(code) ? 'grant_limit' : code === 'run_not_open' ? 'lost' : 'error', code, message, request_id };
+    };
+    const built = await runBuilder({ workdir, task: t, config, model, capability, redact, rec: { attempt: (a, b, c) => attempt(a, b, c), issue: (c, s, d, f) => issue(c, s, d, f) } });
+    rep.builder = { status: built.status, steps: built.steps, tool_calls: built.tool_calls, ...(built.capability_calls ? { capability_calls: built.capability_calls } : {}) };
     if (built.status === 'lost') { gone = true; return result(EXIT.UNKNOWN, 'failed', { code: built.code ?? 'run_not_open', detail: 'the gateway lost the run during the build' }); }
     if (built.status === 'grant_limit') return end(EXIT.GRANT_LIMIT, 'failed', { code: built.code ?? 'grant_limit', detail: built.detail }, { endOutcome: 'failed' });
     if (built.status === 'scope') return end(EXIT.FAILED, 'refused', { code: 'write_outside_scope', detail: built.detail }, { endOutcome: 'refused' });
