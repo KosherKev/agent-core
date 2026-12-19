@@ -41,6 +41,23 @@ Steps, in order: lock, load task, find the gateway (discovery file and `ping`), 
 
 Timings, the provider and the model are in `src/run/config.js` and can be overridden by a JSON file named in `AGENT_RUN_CONFIG`.
 
+## Capabilities (MCP tools)
+
+A run can also use read-only MCP capabilities through the gateway's `call_capability` verb (first-connector spec section 3). Only on a gateway with an `mcp` section, which is Linux only (MCP host spec); elsewhere the gateway answers `mcp_off`.
+
+- The run config key `capabilities` lists them, copied by hand from the installed manifests: `name` (`<server>.<tool>`), `definition_hash` (the pinned hash), `max_calls` (per grant) and `line`, the one line the model is shown for that tool. We write the line; the model never sees the server's own description. Empty by default.
+- With capabilities listed, `makeTask` writes a v2 grant that names each one with its hash and call limit, and `agent grant approve` shows them. Every other task keeps the v1 grant. A task whose grant names a capability that the run config does not list with the same hash is refused (`task_capability_unknown`).
+- The model asks with `{"tool":"capability","name":"<name>","arguments":{...}}`. A name not in the grant is a malformed reply and never reaches the gateway. The builder adds the hash from the grant, so the model never sees or sends one. Each call counts toward `max_tool_calls`; the gateway also holds each capability to its `max_calls` across all runs of the grant.
+- Results come back in a frame: a header saying the text is untrusted third-party data, then the content between `<<<RESULT <tag>` and `RESULT <tag>>>`, where the tag is fresh and random per result and any copy of it inside the content is replaced. Only text parts are passed; other parts become one line naming their type. Tool calls are only ever read from the model's own replies.
+- A refused call (drift, call limit, bad arguments, a busy or failed server) goes back to the model as an error and the build goes on. `run_not_open` ends the run (exit 5) and a grant limit ends it (exit 4).
+- The report counts the calls per capability.
+
+The docs-search manifests and registry entries in `config/capabilities/` and `config/trust-registry.json` are pinned to main commit `ce99846` (C1's merge; its tree is that of the reviewed head `3f12c45`). `test/capability-config.test.js` fails if the server's tool definitions change without a new pin. The tool lines Kevin approved (spec 3.3) are:
+
+    docs-search.search_docs: search the Node.js 22 API docs for lines that contain all of your words (not case-sensitive, no regex). arguments: {"query": "create read stream", "max_results": 20}. Returns the file, line number and text of each match.
+    docs-search.read_doc: read part of one Node.js 22 API doc by the path search_docs or list_docs gave you. arguments: {"path": "fs.md", "start_line": 1, "max_lines": 200}. At most 400 lines per call.
+    docs-search.list_docs: list the Node.js 22 API doc files, optionally only those starting with a prefix. arguments: {"prefix": ""}.
+
 ## Exit codes
 
 | Code | Meaning |
