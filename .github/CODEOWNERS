@@ -70,3 +70,4 @@
 /mcp-servers/ @KosherKev
 /test/docs-search.test.js @KosherKev
 /test/mcp-deploy.test.js @KosherKev
+/test/capability-config.test.js @KosherKev

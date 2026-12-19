@@ -1,4 +1,50 @@
 {
   "schema_version": "2",
-  "entries": []
+  "entries": [
+    {
+      "server_id": "docs-search",
+      "pinned_commit": "ce998462ce56dda6c1bbff677904ea8c3f14175d",
+      "definition_hash": "914bfa9b5df63383d425b543a42f0aad287290baa2a57b85b6aa016d5a995d6c",
+      "trust_level": 0,
+      "approved_scopes": [
+        "docs:read:corpus"
+      ],
+      "credential_refs": [],
+      "approved_by": "kevin",
+      "approved_on": "2026-12-19",
+      "idempotent": true,
+      "timeout_ms": 5000,
+      "max_result_bytes": 65536
+    },
+    {
+      "server_id": "docs-search",
+      "pinned_commit": "ce998462ce56dda6c1bbff677904ea8c3f14175d",
+      "definition_hash": "c9193ae1f4bd718628bc63556d97f6b92464b01fd86dfb8b390a60af9b546e5f",
+      "trust_level": 0,
+      "approved_scopes": [
+        "docs:read:corpus"
+      ],
+      "credential_refs": [],
+      "approved_by": "kevin",
+      "approved_on": "2026-12-19",
+      "idempotent": true,
+      "timeout_ms": 5000,
+      "max_result_bytes": 65536
+    },
+    {
+      "server_id": "docs-search",
+      "pinned_commit": "ce998462ce56dda6c1bbff677904ea8c3f14175d",
+      "definition_hash": "340bcc96f1e8c4d30174a9956f8c3e6188f16ee819f49dc14d940a4dccc1f3b4",
+      "trust_level": 0,
+      "approved_scopes": [
+        "docs:read:corpus"
+      ],
+      "credential_refs": [],
+      "approved_by": "kevin",
+      "approved_on": "2026-12-19",
+      "idempotent": true,
+      "timeout_ms": 5000,
+      "max_result_bytes": 65536
+    }
+  ]
 }

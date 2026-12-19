@@ -1,0 +1,49 @@
+{
+  "schema_version": "2",
+  "name": "docs-search.list_docs",
+  "version": "1.0.0",
+  "origin": {
+    "kind": "mcp",
+    "server_id": "docs-search",
+    "source_url": "https://github.com/KosherKev/agent-core",
+    "pinned_commit": "ce998462ce56dda6c1bbff677904ea8c3f14175d",
+    "lockfile_sha256": "f54a0034e80fe6695f509ef4a4e39673b19401a240ae737b42ab2e0b50817405",
+    "protocol_version": "2025-06-18"
+  },
+  "definition_hash": "340bcc96f1e8c4d30174a9956f8c3e6188f16ee819f49dc14d940a4dccc1f3b4",
+  "tool_definition": {
+    "name": "list_docs",
+    "description": "List the doc files and their sizes, optionally only those whose path starts with prefix. At most 500 entries.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "prefix": {
+          "type": "string",
+          "pattern": "^(?!\\/)(?!.*\\.\\.)[A-Za-z0-9._/-]{0,100}$",
+          "maxLength": 100
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  "scopes": [
+    "docs:read:corpus"
+  ],
+  "inputs": [],
+  "outputs": [],
+  "effect": "read",
+  "mode": "execute",
+  "risk_tier": "low",
+  "network": {
+    "egress": "none"
+  },
+  "credentials": [],
+  "execution_identity": "agentmcp-docs-search",
+  "undo": {
+    "not_applicable_read_only": true
+  }
+}

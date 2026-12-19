@@ -1,0 +1,59 @@
+{
+  "schema_version": "2",
+  "name": "docs-search.search_docs",
+  "version": "1.0.0",
+  "origin": {
+    "kind": "mcp",
+    "server_id": "docs-search",
+    "source_url": "https://github.com/KosherKev/agent-core",
+    "pinned_commit": "ce998462ce56dda6c1bbff677904ea8c3f14175d",
+    "lockfile_sha256": "f54a0034e80fe6695f509ef4a4e39673b19401a240ae737b42ab2e0b50817405",
+    "protocol_version": "2025-06-18"
+  },
+  "definition_hash": "914bfa9b5df63383d425b543a42f0aad287290baa2a57b85b6aa016d5a995d6c",
+  "tool_definition": {
+    "name": "search_docs",
+    "description": "Search the docs for lines that contain all of the given words. Literal and not case-sensitive (no regex); at most 8 words. Returns the file, line number and text of each matching line, up to max_results.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 200,
+          "description": "Words separated by spaces; a line matches when it holds every word."
+        },
+        "max_results": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 20
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  "scopes": [
+    "docs:read:corpus"
+  ],
+  "inputs": [],
+  "outputs": [],
+  "effect": "read",
+  "mode": "execute",
+  "risk_tier": "low",
+  "network": {
+    "egress": "none"
+  },
+  "credentials": [],
+  "execution_identity": "agentmcp-docs-search",
+  "undo": {
+    "not_applicable_read_only": true
+  }
+}
