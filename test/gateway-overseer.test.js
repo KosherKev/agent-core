@@ -614,3 +614,21 @@ test('openPullRequest is busy while a push is in flight; it works after; a push 
     assert.notEqual(code(after), 'busy', JSON.stringify(after));
   } finally { await s.close(); }
 });
+
+test('B4 a provider refusal keeps what the provider said: capped, redacted, in the review line and the error message', async () => {
+  const s = await scenario({ handler: () => ({ status: 400, body: { code: 'invalid-argument', error: `Incorrect API key provided: ${OVKEY}. You can obtain an API key from the console.` } }) });
+  try {
+    const r = await review(s);
+    assert.equal(code(r), 'overseer_unavailable');
+    const l = lastLine(s);
+    assert.equal(l.error, 'http_400');
+    assert.match(l.error_detail, /^Incorrect API key provided: /);
+    assert.ok(!l.error_detail.includes('SECRETKEY'), 'the key is redacted');
+    assert.ok(l.error_detail.length <= 200);
+    assert.match(JSON.stringify(r), /answered HTTP 400 \(Incorrect API key provided/);
+    assert.ok(!JSON.stringify(r).includes('SECRETKEY'));
+    assert.equal(check(await merge(s), 'overseer').detail, 'unavailable');
+  } finally { await s.close(); }
+  const quiet = await scenario({ handler: () => ({ status: 500, body: {} }) });
+  try { await review(quiet); const l = lastLine(quiet); assert.equal(l.error, 'http_500'); assert.equal(l.error_detail, undefined); } finally { await quiet.close(); }
+});

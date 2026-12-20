@@ -33,10 +33,11 @@ const REQUEST_ID = RUN_ID;
 // trip (diagnosing a groq refusal took hours because nothing captured the body). Any secret is still stripped later by the existing
 // redactDeep(..., redact) every response already goes through; this only bounds shape and size.
 const sanitizeProviderText = (s) => String(s).replace(/[\r\n]+/g, ' ').replace(/[^\x20-\x7e]/g, '?').slice(0, 200);
-const providerErrorDetail = (out) => {
+const providerErrorText = (out) => {
   const m = out.json?.error?.message ?? (typeof out.json?.error === 'string' ? out.json.error : undefined) ?? out.text;
-  return typeof m === 'string' && m.length ? ` (${sanitizeProviderText(m)})` : '';
+  return typeof m === 'string' && m.length ? sanitizeProviderText(m) : '';
 };
+const providerErrorDetail = (out) => { const t = providerErrorText(out); return t ? ` (${t})` : ''; };
 const MAX_MESSAGES = 512;
 // call_capability (build spec PR B 4.4): exactly these params; a capability is `<server_id>.<tool>` as a grant v2 lists an MCP tool.
 const CAP_PARAMS = Object.freeze(['run_id', 'request_id', 'capability', 'definition_hash', 'arguments']);
@@ -604,8 +605,8 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         const delimiter = randomBytes(16).toString('hex');
         const messages = buildMessages({ delimiter, diff, grant: r.grant, taskSpec });
         const meta = { prompt_sha256: sha256(JSON.stringify(messages)), diff_sha256: sha256(diff) };
-        const fail = (code, error, message) => {
-          try { recordReview(config.runs_dir, p.run_id, { ...base, ...meta, input_tokens: 0, output_tokens: 0, cost_micro: 0, error }); } catch { /* the caller still gets the error below */ }
+        const fail = (code, error, message, detail) => {
+          try { recordReview(config.runs_dir, p.run_id, { ...base, ...meta, input_tokens: 0, output_tokens: 0, cost_micro: 0, error, ...(detail ? { error_detail: detail } : {}) }); } catch { /* the caller still gets the error below */ }
           return new RequestError(code, message);
         };
         const worst = worstCase(messages, price);
@@ -618,7 +619,9 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         if (!out.ok) {
           overseerSpend.release(hold.id);
           if (out.status === 429) throw fail('overseer_rate_limited', 'rate_limited', 'the overseer provider is rate limiting; no review was made');
-          throw fail('overseer_unavailable', `http_${out.status}`, `the overseer provider answered HTTP ${out.status}; no review was made`);
+          // what the provider said, capped and redacted, so a refusal explains itself (an xAI key error showed only http_400, 2026-12-20)
+          const said = redact(providerErrorText(out));
+          throw fail('overseer_unavailable', `http_${out.status}`, `the overseer provider answered HTTP ${out.status}${said ? ` (${said})` : ''}; no review was made`, said || undefined);
         }
         const u = out.json?.usage ?? {};
         const inTok = Number.isSafeInteger(u.prompt_tokens) && u.prompt_tokens >= 0 ? u.prompt_tokens : null;
