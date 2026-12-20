@@ -2,8 +2,8 @@
   "schema_version": "1",
   "models": {
     "groq|openai/gpt-oss-120b": {
-      "input_micro_per_mtok": 150000,
-      "output_micro_per_mtok": 750000
+      "input_micro_per_mtok": 330000,
+      "output_micro_per_mtok": 710000
     },
     "xai|grok-4.3": {
       "input_micro_per_mtok": 1250000,
@@ -12,6 +12,10 @@
     "openrouter|openai/gpt-4o-mini": {
       "input_micro_per_mtok": 150000,
       "output_micro_per_mtok": 600000
+    },
+    "openrouter|openai/gpt-4.1-mini": {
+      "input_micro_per_mtok": 400000,
+      "output_micro_per_mtok": 1600000
     }
   }
 }
