@@ -175,7 +175,7 @@ sudo groupadd --system agent-runner            # the runner group
 sudo useradd --system --create-home --home-dir /var/lib/agent-gateway --shell /usr/sbin/nologin agentgw
 sudo usermod -aG agent-runner agentgw          # the gateway may chgrp the socket to this group
 sudo usermod -aG agent-runner "$USER"          # your normal (runner) user; log out and in afterwards
-sudo install -d -o agentgw -g agent-runner -m 0750 /run/agent-gateway   # recreate at boot (systemd tmpfiles) or let the gateway create it
+sudo install -d -o agentgw -g agent-runner -m 0750 /run/agent-gateway   # gone at reboot; the gateway cannot make it under root-owned /run (see "Linux service")
 sudo chmod 755 /var/lib/agent-gateway         # see the note below
 sudo install -d -o agentgw -m 0700 /var/lib/agent-gateway/agent-home
 id agentgw; id "$USER"                         # note the uids
@@ -192,7 +192,7 @@ Do not make `agentgw` a member of any group your own user shares other than `age
 sudo dscl . -create /Groups/agentrunner PrimaryGroupID 4200   # pick a free gid
 sudo dscl . -create /Users/_agentgw UniqueID 4201 PrimaryGroupID 20 UserShell /usr/bin/false NFSHomeDirectory /var/agentgw RealName "agent gateway"
 sudo dscl . -append /Groups/agentrunner GroupMembership _agentgw "$USER"
-sudo install -d -o _agentgw -g agentrunner -m 0750 /var/run/agent-gateway   # cleared at reboot; the gateway recreates it
+sudo install -d -o _agentgw -g agentrunner -m 0750 /var/run/agent-gateway   # cleared at reboot; run this again after each reboot (the gateway user cannot create it under root-owned /var/run: EACCES, servermac 2026-12-13)
 sudo install -d -o _agentgw -g staff -m 0755 /var/agentgw
 sudo install -d -o _agentgw -m 0700 /var/agentgw/agent-home
 ```
@@ -219,6 +219,15 @@ Commands run as the gateway user use `sudo runuser -u agentgw --` (in the proof 
 1. As the gateway user create the config under its `AGENT_HOME`: `sudo runuser -u agentgw -- env AGENT_HOME=<agent-home> /opt/agent-core-node /opt/agent-core/bin/agent init`, then edit `config.json` as that user: real `identities.gateway_uid` / `runner_uid`, `socket_dir`, `runner_group`, and the provider (`providers.<name>.base_url`). `init` writes a placeholder `identities.runner_uid`; the operator must set it to the runner account's uid (`id -u <runner>`), as was done in the VM run. The effect of leaving the placeholder in was not tested.
 2. As the gateway user write the credential file (`credentials.json`, mode 0600, `{ "providers": { "<name>": "<key>" } }`, plus `"github": { "token": "<token>" }` when `pushBranch` is used). Never put a key anywhere else.
 3. Start it under the gateway user: `sudo runuser -u agentgw -- env AGENT_HOME=<agent-home> /opt/agent-core-node /opt/agent-core/bin/agent gateway`.
+
+### Linux service (systemd)
+`deploy/gateway/` and `deploy/watch/` hold a systemd setup for a Linux host (specs/vm-service-spec.md; proved in the `mcp-proof` VM, see proof/vm-service/ in the planner's files). All of it is locked.
+- `install-service.sh --tree /opt/agent-core-<name>` (root) points `/opt/agent-core-current` at the install, writes `/etc/agent-core/egress.conf` from /etc/passwd if it is missing (gateway `agentgw`, runner `agentrun`, every `agentmcp-*` user), copies the units and the tmpfiles line, makes the socket folder and enables the units. It starts nothing.
+- `agent-gateway.service`: the gateway as `agentgw` with `AGENT_HOME=/var/lib/agent-gateway/agent-home`. Restart on a crash only (5 starts in 5 minutes, then it stays failed); a clean `systemctl stop` stays stopped. Sandboxed (read-only system, only the agent home and the socket folder writable, no capabilities); `/proc` stays visible because the gateway checks its caller there, and the network stays on for DNS and 443.
+- `agent-gateway.tmpfiles.conf` (as `/etc/tmpfiles.d/agent-gateway.conf`): `d /run/agent-gateway 0750 agentgw agent-runner -`, made at every boot.
+- `agent-egress.sh` with `agent-egress.service` (at boot, before the network), `agent-gateway-egress.service` (before every gateway start) and `agent-egress-verify.timer` (every 5 minutes): builds and checks the host rules from `egress.conf`. Chain `AGENT-REAL`: lo, and DNS and tcp 443 for the gateway uid, then REJECT for new connections of the gateway and runner uids; for each MCP uid the same OUTPUT REJECT rule that `deploy/mcp/install-server.sh egress-on` writes. The gateway does not start without them, and the timer stops it if one goes missing (and pings the vm-alive check's `/fail`). This is still not a hostname allowlist: the gateway uid reaches any host on 443.
+- `agent-core-watch.service` runs `deploy/watch/watch.mjs` as `agentgw`: fixed-template ntfy alerts (BLOCK, MERGED, MERGE_FAILED, MERGE_UNKNOWN, REVIEW_FAILED, GATEWAY_DOWN/UP/CHANGED, a daily ALIVE) to the topic in `/etc/agent-core/ntfy-topic`, and a Healthchecks.io ping to `/etc/agent-core/hc-gateway-up` at most every 5 minutes while the gateway process is alive. The verify timer pings `/etc/agent-core/hc-vm-alive` whatever the gateway does, so a late gateway-up check alone means the gateway is broken, and both late means the host is dark.
+- Rollback to another install: `ln -sfn /opt/agent-core-<old> /opt/agent-core-current && systemctl restart agent-gateway agent-core-watch`.
 
 ## By-hand boundary proof (Kevin, on the real machine; NOT verified by tests). Do these in order.
 1. Create the group and user (Setup above). Confirm: `id agentgw`, and `id` shows `agent-runner` for your normal user (new login).
@@ -411,4 +420,4 @@ On macOS the runner cannot see the gateway's sockets, so (f) can pass for the ru
 - What it does not prove: that the gateway has no TCP listener at any instant other than the one root sampled.
 
 ## What it does not do yet
-No revert, no branch deletion, no squash or rebase, no GitHub merge queue or asynchronous merge API, no forks or private repos (see "Live merge"), no payments merge, no network transport or mTLS, no packaging (systemd, docker, installer), no paid models, no SQLite store, no native peer-credential reader. It creates no OS users and changes no system permissions (it only creates `socket_dir` if missing).
+No revert, no branch deletion, no squash or rebase, no GitHub merge queue or asynchronous merge API, no forks or private repos (see "Live merge"), no payments merge, no network transport or mTLS, no packaging (docker, installer; the Linux systemd units in deploy/ are the only service setup), no paid models, no SQLite store, no native peer-credential reader. It creates no OS users and changes no system permissions (it only creates `socket_dir` if missing, which works only where the gateway user may write its parent).
