@@ -1,0 +1,10 @@
+# agent-core VM service: the egress check run before every gateway start (VM service spec 2). Root, in the host network
+# namespace, on purpose with no sandbox: it reads the host's iptables rules. Exit 0 only if every rule from egress.conf is in place.
+[Unit]
+Description=agent-core gateway egress check
+# No start limit on the check itself: a refused start stays exit-code, and the gateway's own start limit stops the retries.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/opt/agent-core-current/deploy/gateway/agent-egress.sh check

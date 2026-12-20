@@ -1,0 +1,10 @@
+# agent-core VM service: every 5 minutes (agent-egress-verify.timer) check the egress rules. On a miss, stop the gateway
+# (fail closed, decision D4) and ping the vm-alive check's /fail; otherwise ping vm-alive (decision D5). Root, no sandbox:
+# it reads iptables and stops a unit.
+[Unit]
+Description=agent-core egress verify and vm-alive ping
+After=agent-egress.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/agent-core-current/deploy/gateway/agent-egress.sh verify

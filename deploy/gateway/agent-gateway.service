@@ -1,0 +1,59 @@
+# agent-core VM service: the gateway as a real unit (VM service spec 1). Installed by install-service.sh to
+# /etc/systemd/system/agent-gateway.service. The install tree is the symlink /opt/agent-core-current; a rollback moves the
+# symlink and restarts, the unit does not change.
+[Unit]
+Description=agent-core gateway
+# Never without the egress rules: agent-egress.service builds them at boot, agent-gateway-egress.service checks them on every
+# start (a oneshot with no RemainAfterExit runs again on each start, also a crash restart; if it fails, the gateway is not started).
+Requires=agent-egress.service agent-gateway-egress.service
+After=agent-egress.service agent-gateway-egress.service network-online.target
+Wants=network-online.target
+# Crash only, at most 5 starts in 5 minutes; then the unit stays failed and the watcher reports GATEWAY_DOWN.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=agentgw
+Group=agentgw
+# The user's supplementary groups (agent-runner for the socket folder, agentgw-mcp for the MCP sockets) come from /etc/group.
+Environment=AGENT_HOME=/var/lib/agent-gateway/agent-home
+ExecStart=/opt/agent-core-node /opt/agent-core-current/bin/agent gateway
+WorkingDirectory=/
+UMask=0077
+# A crash restarts; a clean systemctl stop stays stopped (the gateway exits 0 on SIGTERM).
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=60
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/agent-gateway/agent-home /run/agent-gateway
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Network on: DNS and 443 to GitHub and the model providers (the host rules allow nothing else for this uid).
+# AF_NETLINK for glibc's address lookups.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Left out on purpose: PrivateNetwork (needs the network), ProtectProc=invisible and ProcSubset=pid (the gateway reads
+# /proc/<runner pid> to check its caller, and doctor (f) reads /proc/<pid>/fd and /proc/net/tcp), MemoryDenyWriteExecute (Node's JIT).
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+MemoryMax=1G
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

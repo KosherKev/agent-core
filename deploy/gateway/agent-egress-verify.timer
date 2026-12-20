@@ -1,0 +1,11 @@
+# agent-core VM service: run agent-egress-verify.service 2 minutes after boot and then every 5 minutes.
+[Unit]
+Description=agent-core egress verify and vm-alive ping, every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
