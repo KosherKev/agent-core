@@ -32,6 +32,9 @@ The gateway cannot revert. It has no revert method, no new git write path and no
 ## Judging a decision
 Call `requestMerge` only after the required checks have completed. A call made while CI is still running reports `not_completed: tests` on the `checks` check; the check is right, and the decision means something only once `tests` and `protect-locked-paths` have finished.
 
+## A change to an agent-read file (C3)
+A pull request that changes a path on `config/agent-context-paths.json` (`CLAUDE.md`, `AGENTS.md` or `README.md` at any depth, anything under `docs/adr/`, the root `LOG.md`) fails the `context_paths` check, so the gateway never merges it, in any mode. Read it and merge it by hand if you want it. To change the list itself, edit that file (a locked path) and restart the gateway: the list is read once at start, and a broken list stops the gateway rather than letting everything through.
+
 ## The daily cap
 `github.max_merges_per_day` (default 3) is counted per UTC day across all run logs. It counts confirmed merges, every `merge_attempt` that has no result yet (an unresolved attempt counts, conservatively), and `--merged` resolutions. A `--not-merged` resolution stops an attempt counting. The day rolls over at 00:00 UTC.
 

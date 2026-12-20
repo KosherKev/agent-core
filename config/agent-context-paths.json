@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "note": "Paths that agents read as instructions. A change to any of them is never merged by the gateway; Kevin merges those by hand. Matching is case-insensitive.",
+  "rules": [
+    { "basename": "CLAUDE.md" },
+    { "basename": "AGENTS.md" },
+    { "basename": "README.md" },
+    { "prefix": "docs/adr" },
+    { "path": "LOG.md" }
+  ]
+}

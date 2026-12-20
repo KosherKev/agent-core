@@ -10,7 +10,7 @@ import { request } from '../src/gateway/client.js';
 import { makeRunConfig } from '../src/run/config.js';
 import { makeTask } from '../src/run/task.js';
 
-export const CHECKS = ['run', 'pr', 'up_to_date', 'checks', 'locked_paths', 'risk_tier', 'overseer'];
+export const CHECKS = ['run', 'pr', 'up_to_date', 'checks', 'locked_paths', 'risk_tier', 'context_paths', 'overseer'];
 export const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 export const stripNames = (calls) => calls.map((c) => c.method);
 
