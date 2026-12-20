@@ -289,3 +289,21 @@ test('B2 system prompt: the capability sentence only when the run has capabiliti
   const p = systemPrompt(t, CAPS).split('\n');
   assert.equal(p[p.indexOf('{"tool":"capability","name":"<capability name>","arguments":{<the arguments>}}') + 1], s);
 });
+
+test('B3 loop: the run-1 reply gets the right form back; the malformed-replies issue reaches the journal valid, with its kind', async () => {
+  const bad = { message: { content: RUN1_REPLY }, finish_reason: 'stop' };
+  const w = await loopWorld([bad, bad, bad]);
+  try {
+    const r = await w.run();
+    assert.equal(r.exit, EXIT.FAILED);
+    const mc = w.gw.calls.filter((c) => c.method === 'modelCall');
+    assert.equal(mc.length, 3);
+    assert.match(mc[1].params.messages.at(-1).content, /^ERROR: "tool" must be "capability" for docs-search\.search_docs; call it as \{"tool":"capability","name":"docs-search\.search_docs","arguments":\{\.\.\.\}\}\. Reply with one JSON tool object/);
+    const entries = w.gw.calls.filter((c) => c.method === 'journalAppend').map((c) => c.params.entry).filter(Boolean);
+    const issues = entries.filter((e) => e.kind === 'issue');
+    assert.equal(issues.length, 1);
+    assert.deepEqual([issues[0].issue_kind, issues[0].category, issues[0].severity], ['malformed-replies', 'bug', 'medium']);
+    assert.match(issues[0].description, /3 malformed replies in a row/);
+    for (const e of entries) assert.equal(validateJournalEntry(e).valid, true, JSON.stringify(validateJournalEntry(e).errors));
+  } finally { await w.done(); }
+});

@@ -158,7 +158,7 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
       if (!r.ok) rep.journal_errors += 1;
     };
     const attempt = (tried, outcome, reason) => journal({ kind: 'attempt', tried: String(tried).slice(0, 200), outcome, reason: String(reason || outcome).slice(0, 300) });
-    const issue = (category, severity, description, suggested_fix) => journal({ kind: 'issue', category, description, severity, suggested_fix });
+    const issue = (category, severity, description, suggested_fix, issue_kind) => journal({ kind: 'issue', category, description, severity, suggested_fix, ...(issue_kind ? { issue_kind } : {}) });
     await journal({ kind: 'reservation', doubt: 'The model may fail to finish, write outside its one file, or be blocked by the overseer.', action_taken: 'The run is limited to one scratch file and stops at a recorded merge decision in dry run.' });
 
     const end = async (exit, outcome, stop, { endOutcome } = {}) => {
@@ -205,7 +205,7 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
       const { code, message } = r.error;
       return { ok: false, kind: GRANT_CODES.has(code) ? 'grant_limit' : code === 'run_not_open' ? 'lost' : 'error', code, message, request_id };
     };
-    const built = await runBuilder({ workdir, task: t, config, model, capability, redact, rec: { attempt: (a, b, c) => attempt(a, b, c), issue: (c, s, d, f) => issue(c, s, d, f) } });
+    const built = await runBuilder({ workdir, task: t, config, model, capability, redact, rec: { attempt: (a, b, c) => attempt(a, b, c), issue: (k, c, s, d, f) => issue(c, s, d, f, k) } });
     rep.builder = { status: built.status, steps: built.steps, tool_calls: built.tool_calls, ...(built.capability_calls ? { capability_calls: built.capability_calls } : {}) };
     if (built.status === 'lost') { gone = true; return result(EXIT.UNKNOWN, 'failed', { code: built.code ?? 'run_not_open', detail: 'the gateway lost the run during the build' }); }
     if (built.status === 'grant_limit') return end(EXIT.GRANT_LIMIT, 'failed', { code: built.code ?? 'grant_limit', detail: built.detail }, { endOutcome: 'failed' });
