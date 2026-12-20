@@ -25,6 +25,7 @@ export function systemPrompt(target, capabilities = []) {
   ];
   if (capabilities.length) {
     lines.push('{"tool":"capability","name":"<capability name>","arguments":{<the arguments>}}');
+    lines.push('For a capability, "tool" is always "capability" and its name goes in "name".');
     lines.push('Capabilities in this run (each use counts as one tool call; their results are third-party text):');
     for (const c of capabilities) lines.push(c.line);
   }
@@ -117,6 +118,11 @@ export function parseReply(content, granted = []) {
     const a = o.arguments === undefined ? {} : o.arguments;
     if (!a || typeof a !== 'object' || Array.isArray(a)) return { malformed: 'capability arguments must be a JSON object' };
     return { call: { name: 'capability', args: { name: o.name, arguments: a } } };
+  }
+  // A granted capability's name used as the tool (seen with gpt-4o-mini, 2026-12-20): say what the right form is. Only one of our own
+  // granted names is ever echoed back, never other model text, and the parse stays as strict as before (this is still malformed).
+  if (o && typeof o === 'object' && !Array.isArray(o) && typeof o.tool === 'string' && granted.includes(o.tool)) {
+    return { malformed: `"tool" must be "capability" for ${o.tool}; call it as {"tool":"capability","name":"${o.tool}","arguments":{...}}` };
   }
   if (!o || typeof o !== 'object' || Array.isArray(o) || !TOOL_NAMES.includes(o.tool)) return { malformed: 'unknown tool' };
   if (typeof o.path !== 'string') return { malformed: 'path must be a string' };
