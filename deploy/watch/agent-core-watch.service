@@ -1,0 +1,52 @@
+# agent-core VM service: the alert watcher (VM service spec 4). Installed by deploy/gateway/install-service.sh to
+# /etc/systemd/system/agent-core-watch.service. It runs as agentgw because the gateway home is 0700 agentgw; it only reads it.
+# It sends fixed-template ntfy messages to the topic in /etc/agent-core/ntfy-topic and pings the gateway-up Healthchecks.io check
+# (/etc/agent-core/hc-gateway-up) at most every 5 minutes, only when it just saw the gateway process alive.
+[Unit]
+Description=agent-core alert watcher
+After=agent-egress.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=agentgw
+Group=agentgw
+Environment=WATCH_HOME=/var/lib/agent-gateway/agent-home
+Environment=WATCH_TOPIC_FILE=/etc/agent-core/ntfy-topic
+Environment=WATCH_DEADMAN_FILE=/etc/agent-core/hc-gateway-up
+Environment=WATCH_DEADMAN_INTERVAL_MS=300000
+ExecStart=/opt/agent-core-node /opt/agent-core-current/deploy/watch/watch.mjs
+WorkingDirectory=/
+UMask=0077
+# Its only writable place: /var/lib/agent-watch (state, failures.log, lock), 0700 agentgw.
+StateDirectory=agent-watch
+StateDirectoryMode=0700
+Restart=always
+RestartSec=30
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+MemoryMax=256M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target
