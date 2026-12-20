@@ -7,6 +7,7 @@ import { makeTask, checkTask } from '../src/run/task.js';
 import { systemPrompt, parseReply, frameResult, runBuilder } from '../src/run/builder.js';
 import { runTask, EXIT } from '../src/run/loop.js';
 import { makeRedactor } from '../src/builder-redact.js';
+import { validateJournalEntry } from '../src/validators.js';
 import { makeEnv, startFakeGateway, writeReply, finalReply, toolReply, baseDeps, readJson, readFileSync, join } from './run-fake-gateway.test.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -266,4 +267,43 @@ test('C2.15 loop: a task made without capabilities sends a v1 grant and never ca
   assert.equal(r.report.builder.capability_calls, undefined);
   assert.match(gw.calls.filter((c) => c.method === 'modelCall')[1].params.messages.at(-1).content, /^ERROR: unknown tool/);
   await gw.close(); env.cleanup();
+});
+
+// ---------------------------------------------------------------- option B (2026-12-20): what the first real run showed
+const RUN1_REPLY = '{"tool":"docs-search.search_docs","query":"fs.createReadStream","max_results":5}';
+
+test('B1 parseReply: a granted capability name used as the tool is malformed with the right form; anything else stays "unknown tool"', () => {
+  const g = CAPS.map((c) => c.name);
+  const r = parseReply(RUN1_REPLY, g);
+  assert.equal(r.call, undefined);
+  assert.equal(r.malformed, '"tool" must be "capability" for docs-search.search_docs; call it as {"tool":"capability","name":"docs-search.search_docs","arguments":{...}}');
+  assert.equal(parseReply('{"tool":"docs-search.list_docs","prefix":""}', g).malformed, 'unknown tool', 'a name not in the grant is never echoed');
+  assert.equal(parseReply(RUN1_REPLY).malformed, 'unknown tool', 'nothing granted: as before');
+  assert.equal(parseReply('{"tool":"rm -rf","path":"x"}', g).malformed, 'unknown tool');
+});
+
+test('B2 system prompt: the capability sentence only when the run has capabilities', () => {
+  const t = 'docs/agent-scratch/x.txt';
+  const s = 'For a capability, "tool" is always "capability" and its name goes in "name".';
+  assert.ok(!systemPrompt(t).includes(s));
+  const p = systemPrompt(t, CAPS).split('\n');
+  assert.equal(p[p.indexOf('{"tool":"capability","name":"<capability name>","arguments":{<the arguments>}}') + 1], s);
+});
+
+test('B3 loop: the run-1 reply gets the right form back; the malformed-replies issue reaches the journal valid, with its kind', async () => {
+  const bad = { message: { content: RUN1_REPLY }, finish_reason: 'stop' };
+  const w = await loopWorld([bad, bad, bad]);
+  try {
+    const r = await w.run();
+    assert.equal(r.exit, EXIT.FAILED);
+    const mc = w.gw.calls.filter((c) => c.method === 'modelCall');
+    assert.equal(mc.length, 3);
+    assert.match(mc[1].params.messages.at(-1).content, /^ERROR: "tool" must be "capability" for docs-search\.search_docs; call it as \{"tool":"capability","name":"docs-search\.search_docs","arguments":\{\.\.\.\}\}\. Reply with one JSON tool object/);
+    const entries = w.gw.calls.filter((c) => c.method === 'journalAppend').map((c) => c.params.entry).filter(Boolean);
+    const issues = entries.filter((e) => e.kind === 'issue');
+    assert.equal(issues.length, 1);
+    assert.deepEqual([issues[0].issue_kind, issues[0].category, issues[0].severity], ['malformed-replies', 'bug', 'medium']);
+    assert.match(issues[0].description, /3 malformed replies in a row/);
+    for (const e of entries) assert.equal(validateJournalEntry(e).valid, true, JSON.stringify(validateJournalEntry(e).errors));
+  } finally { await w.done(); }
 });

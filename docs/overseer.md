@@ -20,7 +20,7 @@ A review is only meaningful for one head sha. It is recorded against the pushed 
 
 ## Record
 
-`<runs_dir>/<run_id>.reviews.jsonl` (0600, one line per call): `ts, run_id, repo, branch, head_sha, base_sha, verdict, reasons, model, provider, prompt_sha256, diff_sha256, input_tokens, output_tokens, cost_micro` and `error` when there is no model verdict. The diff, the prompt text and the raw reply are never stored. Reasons are passed through the redactor.
+`<runs_dir>/<run_id>.reviews.jsonl` (0600, one line per call): `ts, run_id, repo, branch, head_sha, base_sha, verdict, reasons, model, provider, prompt_sha256, diff_sha256, input_tokens, output_tokens, cost_micro` and `error` when there is no model verdict. When the provider refused with a 4xx or 5xx and said why, `error_detail` holds that text, cut to 200 printable characters and passed through the redactor; the same text is in the `overseer_unavailable` error message. The diff, the prompt text and the raw reply are never stored. Reasons are passed through the redactor.
 
 ## Fail closed
 
