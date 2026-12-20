@@ -171,6 +171,19 @@ test('prices: the tracked price file loads, validates and lists no paid model wi
   assert.equal(loadPriceTable('/nonexistent/prices.json').table, null);
 });
 
+test('prices: the tracked entries are the owner-set list prices (micro-USD per million tokens)', () => {
+  const r = loadPriceTable();
+  assert.ok(r.table, r.error);
+  const want = {
+    'groq|openai/gpt-oss-120b': [330000, 710000],
+    'xai|grok-4.3': [1250000, 2500000],
+    'openrouter|openai/gpt-4o-mini': [150000, 600000],
+    'openrouter|openai/gpt-4.1-mini': [400000, 1600000],
+  };
+  assert.deepEqual([...r.table.models.keys()].sort(), Object.keys(want).sort());
+  for (const [k, [i, o]] of Object.entries(want)) assert.deepEqual({ ...priceFor(r.table, k) }, { input_micro_per_mtok: i, output_micro_per_mtok: o }, k);
+});
+
 // Cost rule: a paid model settles at the higher of reported and computed cost. Prices: $1/M in, $2/M out.
 // 1000 in + 500 out = 1000 + 1000 = 2000 micro computed.
 const USAGE = { prompt_tokens: 1000, completion_tokens: 500 };
