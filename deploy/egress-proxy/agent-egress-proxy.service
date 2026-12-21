@@ -1,0 +1,52 @@
+# agent-core egress allowlist: the SNI proxy the gateway's tcp 443 is redirected to (egress allowlist spec). Installed by
+# deploy/gateway/install-service.sh to /etc/systemd/system/agent-egress-proxy.service. Its own uid (agentproxy), which the host
+# rules allow DNS and tcp 443 only. It holds no secrets; it reads the root-owned list /etc/agent-core/egress-allow.conf and refuses
+# to start if the list is missing or bad. Down means fail closed: the gateway's 443 has nowhere to go.
+[Unit]
+Description=agent-core egress allowlist proxy (SNI, for the gateway)
+After=agent-egress.service network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=agentproxy
+Group=agentproxy
+Environment=PROXY_ALLOW_FILE=/etc/agent-core/egress-allow.conf
+Environment=PROXY_LISTEN_HOST=127.0.0.1
+Environment=PROXY_LISTEN_PORT=8443
+ExecStart=/opt/agent-core-node /opt/agent-core-current/deploy/egress-proxy/sni-proxy.mjs
+WorkingDirectory=/
+UMask=0077
+Restart=on-failure
+RestartSec=2
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+MemoryMax=256M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target
