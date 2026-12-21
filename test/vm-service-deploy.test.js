@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, spawn } from 'node:child_process';
 import http from 'node:http';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, realpathSync, existsSync, chmodSync, mkdirSync, statSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, realpathSync, existsSync, chmodSync, mkdirSync, statSync, symlinkSync, cpSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -274,4 +274,14 @@ test('watcher main refuses a second live watcher but not a stale lock left by a 
     const r2 = spawnSync(process.execPath, [join(W, 'watch.mjs'), '--once'], { encoding: 'utf8', env, timeout: 20000 });
     assert.equal(r2.status, 2); assert.match(r2.stderr, /another watcher is running/);
   } finally { live.kill('SIGTERM'); await new Promise((res) => live.once('exit', res)); }
+});
+
+test('the watcher runs its loop when started through a symlinked install tree, as the unit does (/opt/agent-core-current)', () => {
+  const d = join(tmp, 'watch3'); mkdirSync(join(d, 'tree', 'deploy', 'watch'), { recursive: true });
+  cpSync(join(W, 'watch.mjs'), join(d, 'tree', 'deploy', 'watch', 'watch.mjs'));
+  symlinkSync(join(d, 'tree'), join(d, 'current'));
+  const env = { ...process.env, WATCH_STATE_DIR: join(d, 'state'), WATCH_HOME: join(d, 'nohome'), WATCH_TOPIC_FILE: join(d, 'nope'), WATCH_DEADMAN_FILE: '' };
+  const r = spawnSync(process.execPath, [join(d, 'current', 'deploy', 'watch', 'watch.mjs'), '--once'], { encoding: 'utf8', env, timeout: 20000 });
+  assert.match(r.stdout, /^cycle sent=0 failed=\d+$/m, 'main() ran: one cycle line');
+  assert.ok(existsSync(join(d, 'state')), 'main() made its state folder');
 });

@@ -2,7 +2,7 @@
 // The m67 watcher (v6 with the dead-man ping) that ran on servermac, brought into the repo with Linux defaults (VM service spec 4).
 // Reads <runs_dir>/*.reviews.jsonl and *.merges.jsonl (READ ONLY), sends fixed-template ntfy messages. Never writes the runs dir.
 // Message text is built ONLY from: a fixed template, ids that pass a strict regex, integers, and words from fixed lists. No log text is ever copied.
-import { readFileSync, readdirSync, writeFileSync, renameSync, mkdirSync, appendFileSync, openSync, closeSync, unlinkSync, lstatSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync, renameSync, mkdirSync, appendFileSync, openSync, closeSync, unlinkSync, lstatSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -270,4 +270,7 @@ async function main() {
     await new Promise((res) => setTimeout(res, Number(process.env.WATCH_INTERVAL_MS ?? 30000)));
   }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+// Node gives import.meta.url as the real path, so compare with the real path of argv[1]: the unit runs this file through the
+// /opt/agent-core-current symlink, where a plain comparison is false and main() never ran (VM proof V4, 2026-12-21).
+const isMain = () => { try { return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href; } catch { return false; } };
+if (process.argv[1] && isMain()) main();
