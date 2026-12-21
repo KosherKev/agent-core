@@ -73,3 +73,4 @@
 /test/capability-config.test.js @KosherKev
 /test/gateway-context-paths.test.js @KosherKev
 /src/run/ @KosherKev
+/test/vm-service-deploy.test.js @KosherKev
