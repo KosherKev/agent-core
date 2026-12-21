@@ -2,6 +2,8 @@
 # namespace, on purpose with no sandbox: it reads the host's iptables rules. Exit 0 only if every rule from egress.conf is in place.
 [Unit]
 Description=agent-core gateway egress check
+# Wait for the rules to be built when both start in one transaction (V4, and at boot); without this the check raced the apply.
+After=agent-egress.service
 # No start limit on the check itself: a refused start stays exit-code, and the gateway's own start limit stops the retries.
 StartLimitIntervalSec=0
 

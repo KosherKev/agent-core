@@ -39,7 +39,7 @@ test('the egress units: rules before the network at boot, a check on every gatew
   for (const l of ['DefaultDependencies=no', 'Before=network-pre.target shutdown.target', 'Wants=network-pre.target systemd-modules-load.service local-fs.target',
     'Type=oneshot', 'RemainAfterExit=yes', 'ExecStart=/opt/agent-core-current/deploy/gateway/agent-egress.sh apply', 'WantedBy=multi-user.target']) assert.ok(has(e, l), l);
   const c = read(join(G, 'agent-gateway-egress.service'));
-  for (const l of ['Type=oneshot', 'StartLimitIntervalSec=0', 'ExecStart=/opt/agent-core-current/deploy/gateway/agent-egress.sh check']) assert.ok(has(c, l), l);
+  for (const l of ['Type=oneshot', 'StartLimitIntervalSec=0', 'After=agent-egress.service', 'ExecStart=/opt/agent-core-current/deploy/gateway/agent-egress.sh check']) assert.ok(has(c, l), l);
   assert.ok(!keyIn(c, 'RemainAfterExit'), 'the check must run again on every start');
   const v = read(join(G, 'agent-egress-verify.service'));
   assert.ok(has(v, 'ExecStart=/opt/agent-core-current/deploy/gateway/agent-egress.sh verify'));
