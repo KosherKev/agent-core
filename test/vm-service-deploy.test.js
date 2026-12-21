@@ -124,9 +124,12 @@ test('apply builds the chain, the nat redirect, the MCP rules and the jumps for 
   for (let i = 0; i < 2; i += 1) { const r = w.run('apply'); assert.equal(r.status, 0, r.stderr + r.stdout); }
   for (const t of ['iptables', 'ip6tables']) {
     const chain = w.ipt(t, '-S', 'AGENT-REAL').stdout.trim().split('\n');
+    const lo = t === 'iptables' ? '127.0.0.1' : '::1';
+    // by destination, never "-o lo": after the nat REDIRECT the filter table still sees the original route's device (proof X5)
+    assert.ok(!chain.some((l) => l.includes('-o lo') && l.includes('8443')));
     assert.deepEqual(chain, ['-N AGENT-REAL',
-      '-A AGENT-REAL -o lo -p tcp --dport 8443 -m owner ! --uid-owner 2010 -j REJECT --reject-with icmp-port-unreachable',
-      '-A AGENT-REAL -o lo -m owner --uid-owner 2010 -p tcp --dport 8443 -j RETURN',
+      `-A AGENT-REAL -d ${lo} -p tcp --dport 8443 -m conntrack --ctstate NEW -m owner ! --uid-owner 2010 -j REJECT --reject-with icmp-port-unreachable`,
+      `-A AGENT-REAL -d ${lo} -m owner --uid-owner 2010 -p tcp --dport 8443 -j RETURN`,
       '-A AGENT-REAL -m owner --uid-owner 2010 -j REJECT --reject-with icmp-port-unreachable',
       '-A AGENT-REAL -o lo -j RETURN',
       '-A AGENT-REAL -m owner --uid-owner 2015 -p udp --dport 53 -j RETURN', '-A AGENT-REAL -m owner --uid-owner 2015 -p tcp --dport 53 -j RETURN',
@@ -149,7 +152,8 @@ test('apply builds the chain, the nat redirect, the MCP rules and the jumps for 
 test('check refuses when a chain rule, an MCP rule, the jump or the chain is missing, or something else is in the way', () => {
   const cases = [
     ['ip6tables', '-D', 'AGENT-REAL', ...'-m owner --uid-owner 2015 -p tcp --dport 443 -j RETURN'.split(' ')],
-    ['iptables', '-D', 'AGENT-REAL', ...'-o lo -p tcp --dport 8443 -m owner ! --uid-owner 2010 -j REJECT'.split(' ')],
+    ['iptables', '-D', 'AGENT-REAL', ...'-d 127.0.0.1 -p tcp --dport 8443 -m conntrack --ctstate NEW -m owner ! --uid-owner 2010 -j REJECT'.split(' ')],
+    ['ip6tables', '-D', 'AGENT-REAL', ...'-d ::1 -m owner --uid-owner 2010 -p tcp --dport 8443 -j RETURN'.split(' ')],
     ['iptables', '-I', 'AGENT-REAL', '1', ...'-m owner --uid-owner 2010 -p tcp --dport 443 -j RETURN'.split(' ')],
     ['iptables', '-t', 'nat', '-D', 'AGENT-REAL-NAT', ...'-m owner --uid-owner 2010 -p tcp --dport 443 -j REDIRECT --to-ports 8443'.split(' ')],
     ['iptables', '-t', 'nat', '-D', 'OUTPUT', '-j', 'AGENT-REAL-NAT'],

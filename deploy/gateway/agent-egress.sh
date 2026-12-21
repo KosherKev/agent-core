@@ -8,8 +8,8 @@
 #
 # The rules (filter: IPv4 and IPv6 alike; nat: IPv4):
 #   chain AGENT-REAL, jumped to from OUTPUT:
-#     REJECT any uid but the gateway connecting to port 8443 on lo (the proxy is the gateway's alone);
-#     gateway uid to port 8443 on lo RETURN, then gateway uid REJECT for everything else, lo included: no DNS (not even the
+#     REJECT any uid but the gateway opening a connection to 127.0.0.1 (::1) port 8443 (the proxy is the gateway's alone);
+#     gateway uid to 127.0.0.1 port 8443 RETURN, then gateway uid REJECT for everything else, lo included: no DNS (not even the
 #     local stub resolver), no direct 443; its 443 is redirected to the proxy below, and its own sockets are unix sockets;
 #     lo RETURN;
 #     proxy uid DNS (udp and tcp 53) and tcp 443 RETURN, then NEW REJECT;
@@ -64,9 +64,14 @@ parse_conf() {
 }
 
 # the chain's rules, one per line, in order
+# The proxy rules match the destination, not "-o lo": after the nat REDIRECT the packet goes to 127.0.0.1, but the filter table still
+# sees the output device of the original route (eth0), so an "-o lo" rule never matched it (egress allowlist proof X5).
+# The guard refuses NEW connections only: "! --uid-owner" also matches packets with no owning socket (a closing connection's
+# last ACKs), which must not be rejected.
 chain_rules() {
-  echo "-o lo -p tcp --dport $PROXY_PORT -m owner ! --uid-owner $GW -j REJECT"
-  echo "-o lo -m owner --uid-owner $GW -p tcp --dport $PROXY_PORT -j RETURN"
+  local lo; [ "${1:-4}" = 6 ] && lo='::1' || lo='127.0.0.1'
+  echo "-d $lo -p tcp --dport $PROXY_PORT -m conntrack --ctstate NEW -m owner ! --uid-owner $GW -j REJECT"
+  echo "-d $lo -m owner --uid-owner $GW -p tcp --dport $PROXY_PORT -j RETURN"
   echo "-m owner --uid-owner $GW -j REJECT"
   echo "-o lo -j RETURN"
   echo "-m owner --uid-owner $PRX -p udp --dport 53 -j RETURN"
@@ -80,12 +85,12 @@ nat_rule() { echo "-m owner --uid-owner $GW -p tcp --dport 443 -j REDIRECT --to-
 mcp_rule() { echo "-m owner --uid-owner $1 -m conntrack --ctstate NEW -j REJECT"; }
 
 apply_table() {
-  local t="$1" r
+  local t="$1" fam="$2" r
   "$t" -N "$CHAIN" 2>/dev/null; "$t" -F "$CHAIN" || return 1
   while IFS= read -r r; do
     # shellcheck disable=SC2086
     "$t" -A "$CHAIN" $r || return 1
-  done < <(chain_rules)
+  done < <(chain_rules "$fam")
   for u in "${MCP[@]}"; do
     # shellcheck disable=SC2046
     "$t" -C OUTPUT $(mcp_rule "$u") 2>/dev/null || "$t" -I OUTPUT 1 $(mcp_rule "$u") || return 1
@@ -102,12 +107,13 @@ apply_nat() {
 
 # Every rule present, the chain holds nothing else, and in OUTPUT nothing but REJECT rules comes before the jump.
 check_table() {
-  local t="$1" name="$2" r jumped=0 line
+  local t="$1" name="$2" r jumped=0 line fam=4
+  [ "$name" = ipv6 ] && fam=6
   "$t" -S "$CHAIN" >/dev/null 2>&1 || { say "$name: chain $CHAIN is missing"; return 1; }
   while IFS= read -r r; do
     # shellcheck disable=SC2086
     "$t" -C "$CHAIN" $r 2>/dev/null || { say "$name: a rule is missing from $CHAIN"; return 1; }
-  done < <(chain_rules)
+  done < <(chain_rules "$fam")
   [ "$("$t" -S "$CHAIN" | grep -c '^-A ')" = "$CHAIN_COUNT" ] || { say "$name: $CHAIN holds rules it should not"; return 1; }
   for u in "${MCP[@]}"; do
     # shellcheck disable=SC2046
@@ -157,8 +163,8 @@ cmd="${1:-}"
 case "$cmd" in
   apply)
     parse_conf
-    apply_table "$IPT" || die "could not apply the ipv4 rules"
-    apply_table "$IP6T" || die "could not apply the ipv6 rules"
+    apply_table "$IPT" 4 || die "could not apply the ipv4 rules"
+    apply_table "$IP6T" 6 || die "could not apply the ipv6 rules"
     apply_nat || die "could not apply the ipv4 nat redirect"
     { check_table "$IPT" ipv4 && check_table "$IP6T" ipv6 && check_nat; } || exit 1
     # the proxy and its list are checked by check and verify: at boot the proxy starts after this unit
