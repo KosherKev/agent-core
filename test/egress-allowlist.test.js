@@ -81,12 +81,12 @@ test('--check-config and --check-list from the command line', () => {
 
 // ---- the proxy end to end, against a local upstream ----
 
-async function proxyWorld({ allow = ['api.github.com'], answers = [{ address: '127.0.0.1', family: 4 }], blocked = () => false, helloTimeoutMs = 2000 } = {}) {
+async function proxyWorld({ allow = ['api.github.com'], answers = [{ address: '127.0.0.1', family: 4 }], blocked = () => false, helloTimeoutMs = 2000, lookup = async () => answers, onUpstream = null } = {}) {
   const upstreamGot = []; let upstreamConns = 0;
-  const upstream = net.createServer((c) => { upstreamConns += 1; c.on('data', (d) => { upstreamGot.push(d); c.write('pong'); }); });
+  const upstream = net.createServer((c) => { upstreamConns += 1; if (onUpstream) { onUpstream(c, upstreamGot); return; } c.on('data', (d) => { upstreamGot.push(d); c.write('pong'); }); });
   await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
   const lines = [];
-  const proxy = px.createProxy({ allow: new Set(allow), lookup: async () => answers, blocked, upstreamPort: upstream.address().port, log: (l) => lines.push(l), helloTimeoutMs });
+  const proxy = px.createProxy({ allow: new Set(allow), lookup, blocked, upstreamPort: upstream.address().port, log: (l) => lines.push(l), helloTimeoutMs });
   await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
   const talk = (bytes, { waitMs = 400 } = {}) => new Promise((resolve) => {
     const c = net.connect(proxy.address().port, '127.0.0.1'); const got = []; let closed = false;
@@ -95,7 +95,7 @@ async function proxyWorld({ allow = ['api.github.com'], answers = [{ address: '1
     setTimeout(() => { c.destroy(); resolve({ reply: Buffer.concat(got).toString(), closed }); }, waitMs);
   });
   const stop = async () => { await new Promise((r) => proxy.close(r)); await new Promise((r) => upstream.close(r)); };
-  return { talk, lines, upstreamGot: () => Buffer.concat(upstreamGot), upstreamConns: () => upstreamConns, stop };
+  return { talk, lines, upstreamGot: () => Buffer.concat(upstreamGot), upstreamConns: () => upstreamConns, stop, port: () => proxy.address().port };
 }
 const settle = () => new Promise((r) => setTimeout(r, 100));
 
@@ -106,6 +106,38 @@ test('an allowed name is spliced to the name it asked for: the upstream gets the
   assert.ok(w.upstreamGot().equals(HELLO));
   await settle(); await w.stop(); await settle();
   assert.match(w.lines.join('\n'), new RegExp(`^allow api\\.github\\.com ${HELLO.length} 4$`, 'm'));
+  assert.deepEqual(w.lines.filter((l) => /^(open|allow) /.test(l)), ['open api.github.com', `allow api.github.com ${HELLO.length} 4`], 'open is logged first, allow at close');
+});
+
+test('the splice relays a server flight that arrives in many pieces, and later client writes, both ways in order', async () => {
+  const flight = Buffer.alloc(9000, 7); for (let i = 0; i < flight.length; i += 1) flight[i] = i % 251;
+  const w = await proxyWorld({ onUpstream: (c, got) => {
+    let sent = false;
+    c.on('data', (d) => { got.push(d); if (sent) { c.write(Buffer.from('ack')); return; } sent = true;
+      let off = 0; const step = () => { if (off >= flight.length) return; c.write(flight.subarray(off, off + 1400)); off += 1400; setTimeout(step, 5); }; step(); });
+  } });
+  const r = await new Promise((resolve) => {
+    const c = net.connect(w.port(), '127.0.0.1'); const got = [];
+    c.on('connect', () => c.write(HELLO));
+    c.on('data', (d) => { got.push(d); if (Buffer.concat(got).length === flight.length) c.write(Buffer.from('finished')); if (Buffer.concat(got).length === flight.length + 3) { c.end(); } });
+    c.on('close', () => resolve(Buffer.concat(got)));
+    setTimeout(() => c.destroy(), 3000);
+  });
+  assert.ok(r.subarray(0, flight.length).equals(flight), 'the whole flight arrives intact');
+  assert.equal(r.subarray(flight.length).toString(), 'ack');
+  assert.equal(w.upstreamGot().toString('latin1'), Buffer.concat([HELLO, Buffer.from('finished')]).toString('latin1'));
+  await settle(); await w.stop(); await settle();
+  assert.ok(w.lines.includes(`allow api.github.com ${HELLO.length + 8} ${flight.length + 3}`), w.lines.join(' | '));
+});
+
+test('a client that leaves after "open" and before the splice gets one deny client_gone line, and no upstream dial', async () => {
+  let release; const slow = new Promise((r) => { release = r; });
+  const w = await proxyWorld({ lookup: async () => { await slow; return [{ address: '127.0.0.1', family: 4 }]; } });
+  await w.talk(HELLO, { waitMs: 200 });
+  await settle(); release(); await settle();
+  assert.deepEqual(w.lines, ['open api.github.com', 'deny client_gone api.github.com']);
+  assert.equal(w.upstreamConns(), 0);
+  await w.stop();
 });
 
 test('refused: a name not on the list, no SNI, not TLS, silence; the upstream is never contacted', async () => {
