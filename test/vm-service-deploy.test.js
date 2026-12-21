@@ -25,7 +25,8 @@ const keyIn = (text, key) => directives(text).some((l) => l.startsWith(`${key}=`
 test('the gateway unit: agentgw, crash-only restart, gated on the egress units, hardened, /proc left visible', () => {
   const u = read(join(G, 'agent-gateway.service'));
   for (const l of ['User=agentgw', 'Group=agentgw', 'Type=simple', 'Restart=on-failure', 'RestartSec=5', 'StartLimitIntervalSec=300', 'StartLimitBurst=5',
-    'Requires=agent-egress.service agent-gateway-egress.service', 'After=agent-egress.service agent-gateway-egress.service network-online.target',
+    'Requires=agent-egress.service agent-gateway-egress.service agent-egress-proxy.service', 'After=agent-egress.service agent-gateway-egress.service agent-egress-proxy.service network-online.target',
+    'BindReadOnlyPaths=/etc/agent-core/gateway-hosts:/etc/hosts',
     'Environment=AGENT_HOME=/var/lib/agent-gateway/agent-home', 'ExecStart=/opt/agent-core-node /opt/agent-core-current/bin/agent gateway',
     'NoNewPrivileges=yes', 'ProtectSystem=strict', 'ReadWritePaths=/var/lib/agent-gateway/agent-home /run/agent-gateway', 'ProtectHome=yes',
     'PrivateTmp=yes', 'PrivateDevices=yes', 'PrivateIPC=yes', 'CapabilityBoundingSet=', 'AmbientCapabilities=', 'RestrictNamespaces=yes',
@@ -39,7 +40,7 @@ test('the egress units: rules before the network at boot, a check on every gatew
   for (const l of ['DefaultDependencies=no', 'Before=network-pre.target shutdown.target', 'Wants=network-pre.target systemd-modules-load.service local-fs.target',
     'Type=oneshot', 'RemainAfterExit=yes', 'ExecStart=/opt/agent-core-current/deploy/gateway/agent-egress.sh apply', 'WantedBy=multi-user.target']) assert.ok(has(e, l), l);
   const c = read(join(G, 'agent-gateway-egress.service'));
-  for (const l of ['Type=oneshot', 'StartLimitIntervalSec=0', 'After=agent-egress.service', 'ExecStart=/opt/agent-core-current/deploy/gateway/agent-egress.sh check']) assert.ok(has(c, l), l);
+  for (const l of ['Type=oneshot', 'StartLimitIntervalSec=0', 'After=agent-egress.service agent-egress-proxy.service', 'ExecStart=/opt/agent-core-current/deploy/gateway/agent-egress.sh check']) assert.ok(has(c, l), l);
   assert.ok(!keyIn(c, 'RemainAfterExit'), 'the check must run again on every start');
   const v = read(join(G, 'agent-egress-verify.service'));
   assert.ok(has(v, 'ExecStart=/opt/agent-core-current/deploy/gateway/agent-egress.sh verify'));
@@ -52,14 +53,15 @@ test('the socket folder line and the watcher unit', () => {
   assert.deepEqual(lines, ['d /run/agent-gateway 0750 agentgw agent-runner -']);
   const w = read(join(W, 'agent-core-watch.service'));
   for (const l of ['User=agentgw', 'Restart=always', 'StateDirectory=agent-watch', 'StateDirectoryMode=0700', 'ProtectSystem=strict', 'ProtectHome=yes',
-    'Environment=WATCH_DEADMAN_INTERVAL_MS=300000', 'Environment=WATCH_DEADMAN_FILE=/etc/agent-core/hc-gateway-up', 'Environment=WATCH_TOPIC_FILE=/etc/agent-core/ntfy-topic',
+    'Environment=WATCH_DEADMAN_INTERVAL_MS=300000', 'Environment=WATCH_OUTBOX=/var/lib/agent-watch/outbox', 'PrivateNetwork=yes', 'RestrictAddressFamilies=AF_UNIX',
     'ExecStart=/opt/agent-core-node /opt/agent-core-current/deploy/watch/watch.mjs', 'CapabilityBoundingSet=']) assert.ok(has(w, l), l);
   assert.ok(!keyIn(w, 'ReadWritePaths'), 'the watcher writes only its state folder');
+  assert.doesNotMatch(w, /ntfy-topic|hc-gateway-up/, 'the watcher never reads the topic or the ping URL (egress allowlist E4)');
 });
 
 test('every path a unit runs from the install tree exists in the repo, and the scripts parse', () => {
   const units = ['agent-gateway.service', 'agent-gateway-egress.service', 'agent-egress.service', 'agent-egress-verify.service'].map((f) => read(join(G, f)));
-  units.push(read(join(W, 'agent-core-watch.service')));
+  units.push(read(join(W, 'agent-core-watch.service')), read(join(W, 'agent-core-notify.service')), read(join(repo, 'deploy', 'egress-proxy', 'agent-egress-proxy.service')));
   const paths = units.flatMap((u) => [...u.matchAll(/\/opt\/agent-core-current\/(\S+)/g)].map((m) => m[1]));
   assert.ok(paths.length >= 5);
   for (const p of paths) assert.ok(existsSync(join(repo, p)), p);
@@ -68,7 +70,7 @@ test('every path a unit runs from the install tree exists in the repo, and the s
     assert.ok((statSync(join(G, s)).mode & 0o111) !== 0, `${s} is executable`);
   }
   const inst = read(join(G, 'install-service.sh'));
-  assert.match(inst, /systemctl enable agent-egress\.service agent-gateway\.service agent-egress-verify\.timer agent-core-watch\.service/);
+  assert.match(inst, /systemctl enable agent-egress\.service agent-egress-proxy\.service agent-gateway\.service agent-egress-verify\.timer agent-core-watch\.service agent-core-notify\.timer/);
   assert.doesNotMatch(inst, /systemctl (start|restart)/, 'the install starts nothing');
 });
 
@@ -76,8 +78,10 @@ test('every path a unit runs from the install tree exists in the repo, and the s
 
 const FAKE_IPT = `#!${process.execPath}
 const fs = require('fs'); const f = process.env.FAKE_STATE + '.' + require('path').basename(process.argv[1]);
-let s; try { s = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { s = { OUTPUT: [] }; }
-const [op, chain, ...rest] = process.argv.slice(2); const save = () => fs.writeFileSync(f, JSON.stringify(s));
+let s; try { s = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { s = {}; }
+let argv = process.argv.slice(2); let table = 'filter'; if (argv[0] === '-t') { table = argv[1]; argv = argv.slice(2); }
+const all = s; s = all[table] ?? (all[table] = { OUTPUT: [] });
+const [op, chain, ...rest] = argv; const save = () => fs.writeFileSync(f, JSON.stringify(all));
 const rule = (a) => a.join(' ');
 const shown = (r) => (r.endsWith('-j REJECT') ? r + ' --reject-with icmp-port-unreachable' : r);
 switch (op) {
@@ -94,30 +98,40 @@ switch (op) {
 `;
 const bin = join(tmp, 'bin'); mkdirSync(bin);
 for (const n of ['iptables', 'ip6tables']) { writeFileSync(join(bin, n), FAKE_IPT); chmodSync(join(bin, n), 0o755); }
-writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\necho "$@" >> "$FAKE_STATE.systemctl"\n'); chmodSync(join(bin, 'systemctl'), 0o755);
+writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\nif [ "$1" = is-active ]; then [ -e "$FAKE_STATE.proxydown" ] && exit 3; exit 0; fi\necho "$@" >> "$FAKE_STATE.systemctl"\n'); chmodSync(join(bin, 'systemctl'), 0o755);
 writeFileSync(join(bin, 'curl'), '#!/bin/sh\necho "ARGV $*" >> "$FAKE_STATE.curl"; cat >> "$FAKE_STATE.curl"\n'); chmodSync(join(bin, 'curl'), 0o755);
 const PING = 'https://hc-ping.com/0a1b2c3d-1111-2222-3333-444455556666';
 let n = 0;
-function world({ conf = 'gateway 2010\nrunner 2020\nmcp 2032\nmcp 2033\n', ping = PING } = {}) {
+const ALLOW_LIST = 'allow 443 api.github.com\nallow 443 github.com\nallow 443 openrouter.ai\nallow 443 api.x.ai\n';
+const GW_CONFIG = { providers: { openrouter: { base_url: 'https://openrouter.ai/api/v1' }, xai: { base_url: 'https://api.x.ai/v1' } } };
+function world({ conf = 'gateway 2010\nrunner 2020\nproxy 2015\nmcp 2032\nmcp 2033\n', ping = PING, allow = ALLOW_LIST, gwConfig = GW_CONFIG } = {}) {
   const d = join(tmp, `w${(n += 1)}`); mkdirSync(d);
   writeFileSync(join(d, 'egress.conf'), conf);
+  writeFileSync(join(d, 'allow'), allow); writeFileSync(join(d, 'config.json'), JSON.stringify(gwConfig));
   if (ping !== null) writeFileSync(join(d, 'hc'), `${ping}\n`);
   const env = { PATH: `${bin}:/usr/bin:/bin`, FAKE_STATE: join(d, 'state'), AGENT_EGRESS_CONF: join(d, 'egress.conf'), AGENT_EGRESS_IPTABLES: join(bin, 'iptables'),
-    AGENT_EGRESS_IP6TABLES: join(bin, 'ip6tables'), AGENT_EGRESS_SYSTEMCTL: join(bin, 'systemctl'), AGENT_EGRESS_CURL: join(bin, 'curl'), AGENT_EGRESS_PING_FILE: join(d, 'hc') };
+    AGENT_EGRESS_IP6TABLES: join(bin, 'ip6tables'), AGENT_EGRESS_SYSTEMCTL: join(bin, 'systemctl'), AGENT_EGRESS_CURL: join(bin, 'curl'), AGENT_EGRESS_PING_FILE: join(d, 'hc'),
+    AGENT_EGRESS_NODE: process.execPath, AGENT_EGRESS_PROXY_JS: join(repo, 'deploy', 'egress-proxy', 'sni-proxy.mjs'), AGENT_EGRESS_GW_CONFIG: join(d, 'config.json'), AGENT_EGRESS_ALLOW: join(d, 'allow') };
   const run = (mode) => spawnSync('/bin/bash', [EGRESS, mode], { encoding: 'utf8', env });
   const ipt = (t, ...a) => spawnSync(join(bin, t), a, { encoding: 'utf8', env });
   const log = (k) => { try { return read(`${env.FAKE_STATE}.${k}`); } catch { return ''; } };
-  return { run, ipt, log };
+  const proxyDown = () => writeFileSync(`${env.FAKE_STATE}.proxydown`, '');
+  return { run, ipt, log, proxyDown, dir: d };
 }
 
-test('apply builds the chain, the MCP rules and the jump for IPv4 and IPv6, idempotently; check then passes', () => {
+test('apply builds the chain, the nat redirect, the MCP rules and the jumps for IPv4 and IPv6, idempotently; check then passes', () => {
   const w = world();
   for (let i = 0; i < 2; i += 1) { const r = w.run('apply'); assert.equal(r.status, 0, r.stderr + r.stdout); }
   for (const t of ['iptables', 'ip6tables']) {
     const chain = w.ipt(t, '-S', 'AGENT-REAL').stdout.trim().split('\n');
-    assert.deepEqual(chain, ['-N AGENT-REAL', '-A AGENT-REAL -o lo -j RETURN', '-A AGENT-REAL -m owner --uid-owner 2010 -p udp --dport 53 -j RETURN',
-      '-A AGENT-REAL -m owner --uid-owner 2010 -p tcp --dport 53 -j RETURN', '-A AGENT-REAL -m owner --uid-owner 2010 -p tcp --dport 443 -j RETURN',
-      '-A AGENT-REAL -m owner --uid-owner 2010 -m conntrack --ctstate NEW -j REJECT --reject-with icmp-port-unreachable',
+    assert.deepEqual(chain, ['-N AGENT-REAL',
+      '-A AGENT-REAL -o lo -p tcp --dport 8443 -m owner ! --uid-owner 2010 -j REJECT --reject-with icmp-port-unreachable',
+      '-A AGENT-REAL -o lo -m owner --uid-owner 2010 -p tcp --dport 8443 -j RETURN',
+      '-A AGENT-REAL -m owner --uid-owner 2010 -j REJECT --reject-with icmp-port-unreachable',
+      '-A AGENT-REAL -o lo -j RETURN',
+      '-A AGENT-REAL -m owner --uid-owner 2015 -p udp --dport 53 -j RETURN', '-A AGENT-REAL -m owner --uid-owner 2015 -p tcp --dport 53 -j RETURN',
+      '-A AGENT-REAL -m owner --uid-owner 2015 -p tcp --dport 443 -j RETURN',
+      '-A AGENT-REAL -m owner --uid-owner 2015 -m conntrack --ctstate NEW -j REJECT --reject-with icmp-port-unreachable',
       '-A AGENT-REAL -m owner --uid-owner 2020 -m conntrack --ctstate NEW -j REJECT --reject-with icmp-port-unreachable']);
     const out = w.ipt(t, '-S', 'OUTPUT').stdout.trim().split('\n');
     assert.equal(out.length, 4); // policy, the jump, two MCP rules: nothing added twice
@@ -125,12 +139,22 @@ test('apply builds the chain, the MCP rules and the jump for IPv4 and IPv6, idem
     // the MCP rule has exactly the form install-server.sh egress-on and egress-check.sh use
     assert.equal(w.ipt(t, '-C', 'OUTPUT', ...'-m owner --uid-owner 2032 -m conntrack --ctstate NEW -j REJECT'.split(' ')).status, 0);
   }
-  assert.equal(w.run('check').status, 0);
+  // the gateway's 443 goes to the proxy (IPv4 nat); nothing in the IPv6 nat table
+  assert.deepEqual(w.ipt('iptables', '-t', 'nat', '-S', 'AGENT-REAL-NAT').stdout.trim().split('\n'), ['-N AGENT-REAL-NAT', '-A AGENT-REAL-NAT -m owner --uid-owner 2010 -p tcp --dport 443 -j REDIRECT --to-ports 8443']);
+  assert.deepEqual(w.ipt('iptables', '-t', 'nat', '-S', 'OUTPUT').stdout.trim().split('\n'), ['-P OUTPUT ACCEPT', '-A OUTPUT -j AGENT-REAL-NAT']);
+  assert.notEqual(w.ipt('ip6tables', '-t', 'nat', '-S', 'AGENT-REAL-NAT').status, 0);
+  const r = w.run('check'); assert.equal(r.status, 0, r.stdout + r.stderr);
 });
 
 test('check refuses when a chain rule, an MCP rule, the jump or the chain is missing, or something else is in the way', () => {
   const cases = [
-    ['ip6tables', '-D', 'AGENT-REAL', ...'-m owner --uid-owner 2010 -p tcp --dport 443 -j RETURN'.split(' ')],
+    ['ip6tables', '-D', 'AGENT-REAL', ...'-m owner --uid-owner 2015 -p tcp --dport 443 -j RETURN'.split(' ')],
+    ['iptables', '-D', 'AGENT-REAL', ...'-o lo -p tcp --dport 8443 -m owner ! --uid-owner 2010 -j REJECT'.split(' ')],
+    ['iptables', '-I', 'AGENT-REAL', '1', ...'-m owner --uid-owner 2010 -p tcp --dport 443 -j RETURN'.split(' ')],
+    ['iptables', '-t', 'nat', '-D', 'AGENT-REAL-NAT', ...'-m owner --uid-owner 2010 -p tcp --dport 443 -j REDIRECT --to-ports 8443'.split(' ')],
+    ['iptables', '-t', 'nat', '-D', 'OUTPUT', '-j', 'AGENT-REAL-NAT'],
+    ['iptables', '-t', 'nat', '-I', 'OUTPUT', '1', ...'-m owner --uid-owner 2010 -j RETURN'.split(' ')],
+    ['iptables', '-t', 'nat', '-A', 'AGENT-REAL-NAT', ...'-m owner --uid-owner 2010 -j RETURN'.split(' ')],
     ['iptables', '-D', 'AGENT-REAL', ...'-m owner --uid-owner 2020 -m conntrack --ctstate NEW -j REJECT'.split(' ')],
     ['iptables', '-D', 'OUTPUT', ...'-m owner --uid-owner 2033 -m conntrack --ctstate NEW -j REJECT'.split(' ')],
     ['iptables', '-D', 'OUTPUT', '-j', 'AGENT-REAL'],
@@ -146,6 +170,22 @@ test('check refuses when a chain rule, an MCP rule, the jump or the chain is mis
   }
   const w = world(); // nothing applied at all (after a reboot without agent-egress)
   assert.equal(w.run('check').status, 1);
+});
+
+test('check refuses when the proxy is down or the gateway config names a host that is not on the allowlist', () => {
+  const down = world(); assert.equal(down.run('apply').status, 0); down.proxyDown();
+  let r = down.run('check'); assert.equal(r.status, 1); assert.match(r.stdout, /allowlist proxy \(agent-egress-proxy\) is not active/);
+  const extra = world({ gwConfig: { ...GW_CONFIG, providers: { ...GW_CONFIG.providers, groq: { base_url: 'https://api.groq.com/openai/v1' } } } });
+  assert.equal(extra.run('apply').status, 0);
+  r = extra.run('check'); assert.equal(r.status, 1); assert.match(r.stdout, /allowlist: missing api\.groq\.com/);
+  const gh = world({ gwConfig: { ...GW_CONFIG, github: { api_base: 'https://ghe.example.com/api/v3' } } });
+  assert.equal(gh.run('apply').status, 0);
+  r = gh.run('check'); assert.equal(r.status, 1); assert.match(r.stdout, /allowlist: missing ghe\.example\.com/);
+  const badList = world({ allow: 'allow 443 *.github.com\n' });
+  assert.equal(badList.run('apply').status, 0);
+  r = badList.run('check'); assert.equal(r.status, 1); assert.match(r.stdout, /unreadable list/);
+  const v = world(); assert.equal(v.run('apply').status, 0); v.proxyDown();
+  r = v.run('verify'); assert.equal(r.status, 1); assert.equal(v.log('systemctl').trim(), 'stop agent-gateway.service');
 });
 
 test('a REJECT rule above the jump (install-server.sh egress-on inserts at the top) does not trip the check', () => {
@@ -180,8 +220,9 @@ test('verify with no ping file or a ping file that is not a plain https URL stil
 });
 
 test('a bad conf is refused before any rule is touched, and verify then fails closed', () => {
-  const bad = ['runner 2020\n', 'gateway 2010\n', 'gateway 2010\ngateway 2011\nrunner 2020\n', 'gateway 2010\nrunner 2010\n', 'gateway 0\nrunner 2020\n',
-    'gateway 2010\nrunner 2020\nmcp x\n', 'gateway 2010\nrunner 2020\nproxy 2050\n', 'gateway 2010 extra\nrunner 2020\n'];
+  const bad = ['runner 2020\nproxy 2015\n', 'gateway 2010\nproxy 2015\n', 'gateway 2010\nrunner 2020\n', 'gateway 2010\ngateway 2011\nrunner 2020\nproxy 2015\n',
+    'gateway 2010\nrunner 2010\nproxy 2015\n', 'gateway 0\nrunner 2020\nproxy 2015\n', 'gateway 2010\nrunner 2020\nproxy 2015\nmcp x\n',
+    'gateway 2010\nrunner 2020\nproxy 2015\nproxy 2016\n', 'gateway 2010\nrunner 2020\nproxy 2015\nfirewall 2050\n', 'gateway 2010 extra\nrunner 2020\nproxy 2015\n'];
   for (const conf of bad) {
     const w = world({ conf });
     const r = w.run('apply');
@@ -191,7 +232,7 @@ test('a bad conf is refused before any rule is touched, and verify then fails cl
     assert.equal(v.status, 2, conf);
     assert.equal(w.log('systemctl').trim(), 'stop agent-gateway.service', conf);
   }
-  const ok = world({ conf: '# comment\n\ngateway 2010   # the gateway\nrunner 2020\n' });
+  const ok = world({ conf: '# comment\n\ngateway 2010   # the gateway\nrunner 2020\nproxy 2015\n' });
   assert.equal(ok.run('apply').status, 0);
 });
 

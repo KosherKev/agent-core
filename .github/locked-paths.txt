@@ -74,3 +74,4 @@ test/capability-config.test.js
 test/gateway-context-paths.test.js
 src/run/
 test/vm-service-deploy.test.js
+test/egress-allowlist.test.js
