@@ -115,11 +115,14 @@ export function isBlockedAddress(addr) {
  */
 export function createProxy({ allow, lookup = (n) => dns.promises.lookup(n, { all: true, verbatim: true }), blocked = isBlockedAddress, upstreamPort = 443, log = (l) => console.log(l), helloTimeoutMs = HELLO_TIMEOUT_MS, connectTimeoutMs = CONNECT_TIMEOUT_MS, maxConnections = MAX_CONNECTIONS } = {}) {
   const server = net.createServer((client) => {
-    let buf = Buffer.alloc(0); let done = false; let forwarding = false;
+    let buf = Buffer.alloc(0); let done = false; let forwarding = false; let host = null;
     const deny = (reason, host) => { if (done) return; done = true; log(`deny ${reason} ${host ?? 'none'}`); client.destroy(); };
     const timer = setTimeout(() => deny('hello_timeout'), helloTimeoutMs);
-    client.on('error', () => { clearTimeout(timer); done = true; client.destroy(); });
-    client.on('close', () => { clearTimeout(timer); if (!done && buf && !forwarding) { done = true; log('deny client_closed none'); } });
+    // A client that leaves after its name was allowed but before the splice (during the lookup or the upstream dial) gets one
+    // "deny client_gone <host>" line, so every "open" line is followed by exactly one allow or deny line.
+    const gone = () => { if (!done && forwarding) { done = true; log(`deny client_gone ${host}`); } };
+    client.on('error', () => { clearTimeout(timer); gone(); done = true; client.destroy(); });
+    client.on('close', () => { clearTimeout(timer); gone(); if (!done && buf && !forwarding) { done = true; log('deny client_closed none'); } });
     const onData = (chunk) => {
       buf = Buffer.concat([buf, chunk]);
       if (buf.length > MAX_HELLO_BYTES + 5) { clearTimeout(timer); deny('too_big'); return; }
@@ -128,7 +131,7 @@ export function createProxy({ allow, lookup = (n) => dns.promises.lookup(n, { al
       clearTimeout(timer); client.off('data', onData); client.pause();
       if (r.error) { deny(r.error); return; }
       if (!allow.has(r.name)) { deny('not_allowed', r.name); return; }
-      forwarding = true; forward(r.name);
+      host = r.name; forwarding = true; log(`open ${r.name}`); forward(r.name);
     };
     client.on('data', onData);
     async function forward(name) {
