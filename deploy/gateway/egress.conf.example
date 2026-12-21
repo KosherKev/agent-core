@@ -1,8 +1,10 @@
 # agent-core VM service: /etc/agent-core/egress.conf, root-owned 0644. One rule per line: a word and a uid.
-#   gateway <uid>   the gateway: lo, DNS and tcp 443 only (exactly one line)
+#   gateway <uid>   the gateway: nothing but the allowlist proxy on lo; its tcp 443 is redirected there (exactly one line)
+#   proxy <uid>     the allowlist proxy (agentproxy): DNS and tcp 443 only (exactly one line)
 #   runner <uid>    the runner: nothing but lo (exactly one line)
 #   mcp <uid>       an MCP server uid: nothing at all (one line each; its unit has no network of its own either)
-# install-service.sh writes this file from /etc/passwd if it is missing (agentgw, agentrun, every agentmcp-* user).
+# install-service.sh writes this file from /etc/passwd if it is missing (agentgw, agentrun, agentproxy, every agentmcp-* user).
 gateway 2010
 runner 2020
+proxy 2015
 mcp 2032

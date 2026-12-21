@@ -5,8 +5,9 @@
 Description=agent-core gateway
 # Never without the egress rules: agent-egress.service builds them at boot, agent-gateway-egress.service checks them on every
 # start (a oneshot with no RemainAfterExit runs again on each start, also a crash restart; if it fails, the gateway is not started).
-Requires=agent-egress.service agent-gateway-egress.service
-After=agent-egress.service agent-gateway-egress.service network-online.target
+# Never without its allowlist proxy either (egress allowlist spec): its tcp 443 is redirected there.
+Requires=agent-egress.service agent-gateway-egress.service agent-egress-proxy.service
+After=agent-egress.service agent-gateway-egress.service agent-egress-proxy.service network-online.target
 Wants=network-online.target
 # Crash only, at most 5 starts in 5 minutes; then the unit stays failed and the watcher reports GATEWAY_DOWN.
 StartLimitIntervalSec=300
@@ -29,13 +30,16 @@ TimeoutStopSec=60
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/agent-gateway/agent-home /run/agent-gateway
+# No DNS for the gateway (egress allowlist spec, E3): the allowed names come from a root-owned hosts file, all mapped to 192.0.2.1;
+# the host rules send every tcp 443 to the proxy whatever the address. A missing file means the unit does not start.
+BindReadOnlyPaths=/etc/agent-core/gateway-hosts:/etc/hosts
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 PrivateIPC=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
-# Network on: DNS and 443 to GitHub and the model providers (the host rules allow nothing else for this uid).
+# Network on, but the host rules allow this uid only the proxy on lo (its tcp 443 is redirected there).
 # AF_NETLINK for glibc's address lookups.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # Left out on purpose: PrivateNetwork (needs the network), ProtectProc=invisible and ProcSubset=pid (the gateway reads

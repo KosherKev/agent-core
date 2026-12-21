@@ -137,9 +137,14 @@ export async function runCycle(o) {
   const out = { sent: [], failed: 0 };
   const note = (s) => { try { appendFileSync(failLog, `${new Date(now()).toISOString()} ${s}\n`, { mode: 0o600 }); } catch { /* nothing else to do */ } };
   let topic = null;
-  try { topic = readFileSync(o.topicFile, 'utf8').split('\n')[0].trim(); } catch { /* handled below */ }
+  if (!o.outbox) { try { topic = readFileSync(o.topicFile, 'utf8').split('\n')[0].trim(); } catch { /* handled below */ } }
   const send = async (kind, e) => {
     const msg = render(kind, e);
+    if (o.outbox) {
+      // outbox mode (egress allowlist spec, E4): no network here; a root sender delivers each line to ntfy
+      try { appendFileSync(o.outbox, `${PRIO[kind] ?? 3} ${msg}\n`, { mode: 0o600 }); } catch (err) { note(`FAILED outbox ${String(err?.code ?? 'error').replace(/[^A-Za-z0-9_]/g, '').slice(0, 20)} ${msg.split(' ')[0]}`); out.failed += 1; return false; }
+      out.sent.push(msg); return true;
+    }
     if (!topic) { note('FAILED topic file missing or empty'); out.failed += 1; return false; }
     try {
       const code = await post(topic, msg, PRIO[kind] ?? 3, { allowHttpLocal: o.allowHttpLocal === true });
@@ -183,10 +188,13 @@ export async function runCycle(o) {
   // external dead-man switch: one more outbound ping, independent of the phone's ntfy topic and the daily ALIVE cadence.
   // Only on a tick where the gateway itself was just confirmed up (never on down or unknown), and at most once per o.deadmanIntervalMs.
   // A missing file or a failed ping is logged, never fatal, and never retried early (no local backlog, no catch-up).
-  if (o.deadmanFile) {
+  if (o.deadmanFile || o.outbox) {
     const dmIntervalMs = o.deadmanIntervalMs ?? 3600000;
     const lastDm = Number.isFinite(st.dm_ms) ? st.dm_ms : 0;
-    if (ob.s === 'up' && now() - lastDm >= dmIntervalMs) {
+    if (ob.s === 'up' && now() - lastDm >= dmIntervalMs && o.outbox) {
+      // outbox mode: the root sender turns this line into the gateway-up ping
+      try { appendFileSync(o.outbox, 'PING\n', { mode: 0o600 }); st.dm_ms = now(); saveState(stFile, st); } catch { note('FAILED outbox ping'); }
+    } else if (ob.s === 'up' && now() - lastDm >= dmIntervalMs) {
       let dmUrl = null; try { dmUrl = readFileSync(o.deadmanFile, 'utf8').split('\n')[0].trim(); } catch { /* handled below */ }
       if (dmUrl) {
         const ok = await pingDeadman(dmUrl, { allowHttpLocal: o.allowHttpLocal === true });
@@ -240,10 +248,16 @@ export async function runCycle(o) {
   return out;
 }
 
-/** The options main() uses, from the environment. Linux defaults: the VM gateway home, systemd's StateDirectory, files under /etc/agent-core. */
+/** The options main() uses, from the environment. Linux defaults: the VM gateway home, systemd's StateDirectory, files under /etc/agent-core.
+ * WATCH_OUTBOX set: outbox mode (the unit's mode since the egress allowlist): no topic or ping file is read, nothing is sent from here. */
 export function optionsFromEnv(env) {
   const home = env.WATCH_HOME ?? '/var/lib/agent-gateway/agent-home';
   const o = { runsDir: env.WATCH_RUNS_DIR ?? join(home, 'runs'), homeDir: home, stateDir: env.WATCH_STATE_DIR ?? env.STATE_DIRECTORY ?? '/var/lib/agent-watch', aliveHourUtc: Number(env.WATCH_ALIVE_HOUR_UTC ?? 8) };
+  if (env.WATCH_OUTBOX) {
+    // outbox mode: the watcher has no network; messages and gateway-up pings go to this file for the root sender
+    o.outbox = env.WATCH_OUTBOX; o.deadmanIntervalMs = Number(env.WATCH_DEADMAN_INTERVAL_MS ?? 300000);
+    return o;
+  }
   o.topicFile = env.WATCH_TOPIC_FILE ?? '/etc/agent-core/ntfy-topic';
   const dm = env.WATCH_DEADMAN_FILE ?? '/etc/agent-core/hc-gateway-up';
   if (dm !== '') { o.deadmanFile = dm; o.deadmanIntervalMs = Number(env.WATCH_DEADMAN_INTERVAL_MS ?? 300000); }

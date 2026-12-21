@@ -1,0 +1,23 @@
+# agent-core VM service: the root sender for the watcher's outbox (egress allowlist spec, E4). Run every 30 seconds by
+# agent-core-notify.timer. Root, so it can read the root-only ntfy topic and gateway-up ping URL; its own files live in
+# /var/lib/agent-notify (0700 root). It checks every line again before sending; see deploy/watch/notify.sh.
+[Unit]
+Description=agent-core watcher alerts sender
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/agent-core-current/deploy/watch/notify.sh
+StateDirectory=agent-notify
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ReadWritePaths=/var/lib/agent-watch
