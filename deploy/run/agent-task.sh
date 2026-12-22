@@ -7,7 +7,7 @@
 # From the Mac, one line:  caffeinate -i limactl shell mcp-proof sudo agent-task "<goal>"
 #
 # Steps: refuse unless root on a terminal with the gateway active, no merge hold, no merge with an unknown outcome and (in live mode)
-# the day's cap not used; fetch GitHub's main into a root-owned cache and hand it to the runner's origin.git as a bundle; make the task
+# the day's cap not used; fetch GitHub's main (https://<run config repo>.git) into a root-owned cache and hand it to the runner's origin.git as a bundle; make the task
 # as the runner; copy grant.json and spec.txt into a root-owned folder (read as the runner, so a symlink reaches nothing more than the
 # runner can read); show the gateway's own approve screen (the one approval: Kevin types y); run the task as the runner; print a summary.
 # It never approves by itself (no --yes), never edits config.json, never sets or releases a hold and never resolves a merge.
@@ -66,8 +66,13 @@ say "gateway: $ST"
 if [ "$(field live)" = 1 ] && [ "$(field today)" -ge "$(field cap)" ]; then die "today's merge cap is used ($(field today) of $(field cap), UTC day); nothing was started"; fi
 
 # ---- 2. fresh main: GitHub's main into a root-owned cache, then into the runner's origin.git as a bundle ----
-URL="$(runuser -u "$RUNU" -- env AGENT_RUN_CONFIG="$R/run-config.json" AGENT_TASK_I="$I" "$N" --input-type=module -e 'const c = await import(process.env.AGENT_TASK_I + "/src/run/config.js"); console.log(c.loadRunConfig().clone_url)')"
-[[ "$URL" =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "the run config's clone_url is not a https://github.com/<owner>/<repo> address"
+# The GitHub address comes from the run config's repo (github.com/<owner>/<repo>); its clone_url must be the runner's own origin.git, which
+# the runner clones from and this step refreshes (the runner has no network).
+RC_LINE="$(runuser -u "$RUNU" -- env AGENT_RUN_CONFIG="$R/run-config.json" AGENT_TASK_I="$I" "$N" --input-type=module -e 'const c = (await import(process.env.AGENT_TASK_I + "/src/run/config.js")).loadRunConfig(); console.log(JSON.stringify(c.repo) + "\n" + JSON.stringify(c.clone_url))')" || die "could not read the run config"
+REPO="$(sed -n '1s/^"\(.*\)"$/\1/p' <<<"$RC_LINE")"; CLONE="$(sed -n '2s/^"\(.*\)"$/\1/p' <<<"$RC_LINE")"
+[[ "$REPO" =~ ^github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "the run config's repo is not github.com/<owner>/<repo>"
+[ "$CLONE" = "$R/origin.git" ] || die "the run config's clone_url must be the runner's origin.git ($R/origin.git); it is not"
+URL="https://$REPO.git"
 install -d -o root -g root -m 0755 "$S" "$S/tasks"
 [ -d "$S/main.git" ] || git init -q --bare "$S/main.git"
 git -C "$S/main.git" fetch -q --no-tags "$URL" +refs/heads/main:refs/heads/main || die "could not fetch main from $URL"

@@ -17,7 +17,7 @@ test.after(() => rmSync(tmp, { recursive: true, force: true }));
 const MAIN = 'a'.repeat(40);
 let n = 0;
 
-function world({ uid = '0', gwActive = true, state = 'mode=live live_repos=KosherKev/agent-core today=0 cap=3 hold=none unknown=0 live=1', approve = 0, runExit = 0, stateError = '' } = {}) {
+function world({ uid = '0', gwActive = true, state = 'mode=live live_repos=KosherKev/agent-core today=0 cap=3 hold=none unknown=0 live=1', approve = 0, runExit = 0, stateError = '', runConfig } = {}) {
   const d = join(tmp, `w${++n}`);
   const bin = join(d, 'bin'); const I = join(d, 'install'); const R = join(d, 'runner'); const S = join(d, 'state'); const H = join(d, 'home');
   const log = join(d, 'log');
@@ -39,7 +39,8 @@ function world({ uid = '0', gwActive = true, state = 'mode=live live_repos=Koshe
 if (a[0] === 'grant') process.exit(${approve});
 if (a[0] === 'run') { console.log('agent run: merged (exit ${runExit})'); console.log('report: ${join(d, 'report.txt')}'); process.exit(${runExit}); }\n`);
   writeFileSync(join(d, 'report.txt'), 'LIVE MERGE: PR 9 merged as abc\noutcome: merged  exit: 0\nnoise line\n');
-  writeFileSync(join(R, 'run-config.json'), '{}\n');
+  // as on the VM: the runner clones from its own origin.git (proof/step3-real-run/run-config.json); repo stays the default github.com/KosherKev/agent-core
+  writeFileSync(join(R, 'run-config.json'), `${JSON.stringify(runConfig ? runConfig(R) : { clone_url: join(R, 'origin.git') })}\n`);
   // the state line the script parses comes from its own node snippet; a stub node prints the scripted line for that one call
   const realNode = process.execPath;
   sh('node', `if [ "$1" = --input-type=module ] && [[ "$3" == *mergelog.js* ]]; then ${stateError === 'merge' ? 'echo error=merge_records' : `echo "${state}"`}; exit 0; fi\nexec "${realNode}" "$@"`);
@@ -115,6 +116,9 @@ test('agent-task: refusals before anything is written or spent', () => {
     [{}, ['--id', 'ok-id', '   '], /goal is empty/, 'tty'],
     [{}, ['one', 'two'], /one pair of quotes/, 'tty'],
     [{}, ['--yes', 'g'], /unknown option --yes/, 'tty'],
+    [{ runConfig: () => ({}) }, ['g'], /clone_url must be the runner's origin\.git/, 'tty'],
+    [{ runConfig: (R) => ({ clone_url: join(R, 'origin.git'), repo: 'gitlab.com/x/y' }) }, ['g'], /repo is not github\.com\/<owner>\/<repo>/, 'tty'],
+    [{ runConfig: (R) => ({ clone_url: join(R, 'origin.git'), repo: 'github.com/x/y z' }) }, ['g'], /repo is not github\.com\/<owner>\/<repo>/, 'tty'],
   ];
   for (const [opts, args, re, how] of cases) {
     const w = world(opts);
