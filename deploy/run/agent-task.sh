@@ -128,6 +128,6 @@ set -e
 # ---- 7. summary ----
 echo "---- agent-task summary: task $ID, exit $RC ----"
 REPORT="$(sed -n 's/^report: //p' "$T/run.log" | tail -n 1)"
-if [ -n "$REPORT" ]; then runuser -u "$RUNU" -- grep -E '^(LIVE MERGE|outcome|stop|pr|review|decision [0-9]+ \(final\))' -- "$REPORT" | head -n 12 || true; fi
+if [ -n "$REPORT" ]; then runuser -u "$RUNU" -- grep -E '^(LIVE MERGE|outcome|detail|changed|stop|pr|review|decision [0-9]+ \(final\))' -- "$REPORT" | head -n 14 || true; fi
 ST="$(state)" && say "gateway after: $ST" || say "could not read the gateway's state after the run"
 exit "$RC"

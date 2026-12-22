@@ -153,6 +153,7 @@ test('end to end: a scoped docs edit is pushed with only that file; the report l
     assert.equal(r.exit, EXIT.OK, JSON.stringify(r.report.stop));
     assert.equal(w.gw.count('pushBranch'), 1);
     assert.deepEqual(r.report.changed_files, ['M docs/notes.md']);
+    assert.match(readFileSync(r.files.text, 'utf8'), /^changed: M docs\/notes\.md$/m);
     const open = w.gw.calls.find((c) => c.method === 'openRun').params.grant;
     assert.deepEqual(open.scope.paths, ['docs/notes.md']); assert.deepEqual(open.allowed_risk_tiers, ['low']);
   } finally { await w.done(); }

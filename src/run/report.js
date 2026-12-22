@@ -38,6 +38,7 @@ export function reportText(r) {
   L.push(`goal sha256: ${r.goal_sha256 ?? '-'}`);
   if (r.base_sha) L.push(`base: ${r.base_sha}`);
   if (r.head_sha) L.push(`head: ${r.head_sha}`);
+  if (Array.isArray(r.changed_files) && r.changed_files.length) L.push(`changed: ${r.changed_files.join(', ')}`);
   if (r.review) L.push(`review: ${r.review.verdict} (${(r.review.reasons ?? []).length} reasons)`);
   for (const x of r.review?.reasons ?? []) L.push(`  - ${x}`);
   r.decisions.forEach((d, i) => {

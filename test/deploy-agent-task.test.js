@@ -40,7 +40,7 @@ function world({ uid = '0', gwActive = true, state = 'mode=live live_repos=Koshe
   writeFileSync(join(I, 'bin', 'agent'), `const fs = require('fs'); const a = process.argv.slice(2); fs.appendFileSync(${JSON.stringify(log)}, 'agent ' + a.join(' ') + '\\n');
 if (a[0] === 'grant') process.exit(${approve});
 if (a[0] === 'run') { console.log('agent run: merged (exit ${runExit})'); console.log('report: ${join(d, 'report.txt')}'); process.exit(${runExit}); }\n`);
-  writeFileSync(join(d, 'report.txt'), 'LIVE MERGE: PR 9 merged as abc\noutcome: merged  exit: 0\nnoise line\n');
+  writeFileSync(join(d, 'report.txt'), 'LIVE MERGE: PR 9 merged as abc\noutcome: merged  exit: 0\nchanged: M docs/merge-runbook.md\nnoise line\n');
   // as on the VM: the runner clones from its own origin.git (proof/step3-real-run/run-config.json); repo stays the default github.com/KosherKev/agent-core
   writeFileSync(join(R, 'run-config.json'), `${JSON.stringify(runConfig ? runConfig(R) : { clone_url: join(R, 'origin.git') })}\n`);
   // the state line the script parses comes from its own node snippet; a stub node prints the scripted line for that one call
@@ -84,7 +84,7 @@ test('agent-task: the whole run in order, each step as the right user; the appro
   assert.equal(JSON.parse(readFileSync(join(w.R, 'tasks', 'q-one', 'grant.json'), 'utf8')).task_id, 'q-one');
   assert.match(r.out, /agent-task: main: a{40}/);
   assert.match(r.out, /agent-task summary: task q-one, exit 0/);
-  assert.match(r.out, /LIVE MERGE: PR 9 merged as abc/); assert.match(r.out, /outcome: merged/); assert.doesNotMatch(r.out, /noise line/);
+  assert.match(r.out, /LIVE MERGE: PR 9 merged as abc/); assert.match(r.out, /outcome: merged/); assert.match(r.out, /changed: M docs\/merge-runbook\.md/); assert.doesNotMatch(r.out, /noise line/);
   assert.match(r.out, /gateway after: mode=live/);
   assert.ok(existsSync(join(w.S, 'tasks', 'q-one', 'run.log')));
 });
