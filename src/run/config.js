@@ -26,7 +26,8 @@ export const DEFAULTS = Object.freeze({
   grant_max_usd: 0.25,
   grant_max_tool_calls: 40,
   grant_expires_hours: 2,
-  grant_allowed_risk_tiers: Object.freeze(['low']),
+  // The highest tiers a scoped task may reach (a ceiling; a scratch task is always ["low"]). The gateway never merges high or payments.
+  grant_allowed_risk_tiers: Object.freeze(['low', 'medium']),
   scratch_dir: 'docs/agent-scratch',
   workdir_root: null,
   socket_dir: null,
@@ -71,7 +72,7 @@ export function makeRunConfig(overrides = {}) {
   for (const k of POSITIVE) if (typeof c[k] !== 'number' || !Number.isFinite(c[k]) || c[k] <= 0) throw new Error(`run config: ${k} must be a positive number`);
   for (const k of NON_NEGATIVE) if (typeof c[k] !== 'number' || !Number.isFinite(c[k]) || c[k] < 0) throw new Error(`run config: ${k} must be zero or more`);
   for (const k of STRINGS) if (typeof c[k] !== 'string' || !c[k]) throw new Error(`run config: ${k} must be a non-empty string`);
-  if (!Array.isArray(c.grant_allowed_risk_tiers) || !c.grant_allowed_risk_tiers.length) throw new Error('run config: grant_allowed_risk_tiers must be a non-empty array');
+  if (!Array.isArray(c.grant_allowed_risk_tiers) || !c.grant_allowed_risk_tiers.length || !c.grant_allowed_risk_tiers.every((t) => t === 'low' || t === 'medium')) throw new Error('run config: grant_allowed_risk_tiers must be a non-empty array of "low" and "medium"');
   for (const k of ['workdir_root', 'socket_dir']) if (c[k] !== null && (typeof c[k] !== 'string' || !c[k])) throw new Error(`run config: ${k} must be a path or null`);
   c.capabilities = checkCapabilities(c.capabilities);
   return Object.freeze(c);
