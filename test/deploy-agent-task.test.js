@@ -23,6 +23,8 @@ function world({ uid = '0', gwActive = true, state = 'mode=live live_repos=Koshe
   const log = join(d, 'log');
   for (const p of [bin, join(I, 'bin'), join(I, 'src', 'gateway'), join(R, 'origin.git'), join(R, 'tasks'), H]) mkdirSync(p, { recursive: true });
   writeFileSync(log, '');
+  // what the fake git ls-tree shows on main, for the --path checks
+  writeFileSync(join(d, 'tree'), ['100644 blob b1\tdocs/merge-runbook.md', '040000 tree t1\tsrc/knowledge', '100644 blob b2\ttest/knowledge-scrub.test.js', '120000 blob b3\tdocs/link.md', '100644 blob b4\tREADME.md', '040000 tree t2\tdeploy', '040000 tree t3\tdocs'].join('\n') + '\n');
   const sh = (name, body) => { writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`); chmodSync(join(bin, name), 0o755); };
   sh('id', `[ "$1" = -u ] && echo ${uid} || /usr/bin/id "$@"`);
   sh('systemctl', `echo "systemctl $*" >>"${log}"; exit ${gwActive ? 0 : 3}`);
@@ -30,7 +32,7 @@ function world({ uid = '0', gwActive = true, state = 'mode=live live_repos=Koshe
   sh('runuser', `[ "$1" = -u ] && [ "$3" = -- ] || exit 90\nu="$2"; shift 3\necho "runuser $u $*" >>"${log}"\nexec "$@"`);
   // install: log, drop -o/-g (the test is not always root)
   sh('install', `echo "install $*" >>"${log}"\na=(); while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2 ;; *) a+=("$1"); shift ;; esac; done\nexec /usr/bin/install "\${a[@]}"`);
-  sh('git', `echo "git $*" >>"${log}"\ncase "$*" in *"init -q --bare "*) mkdir -p "\${@: -1}" ;; *"bundle create -q "*) : >"\${@: -2:1}" ;; *"rev-parse"*) echo ${MAIN} ;; esac\nexit 0`);
+  sh('git', `echo "git $*" >>"${log}"\ncase "$*" in *" ls-tree "*) awk -F'\\t' -v p="\${@: -1}" '$2==p' "${join(d, 'tree')}" ;; *"init -q --bare "*) mkdir -p "\${@: -1}" ;; *"bundle create -q "*) : >"\${@: -2:1}" ;; *"rev-parse"*) echo ${MAIN} ;; esac\nexit 0`);
   // the fake install: src/run is the real one (makeTask), src/gateway answers the state read, bin/agent logs its arguments
   symlinkSync(join(repo, 'src', 'run'), join(I, 'src', 'run'));
   writeFileSync(join(I, 'src', 'gateway', 'config.js'), `export const loadConfig = () => (${JSON.stringify(stateError === 'config')} ? { valid: false } : { valid: true, config: { github: {}, runs_dir: '.', home: '.' } });\n`);
@@ -151,4 +153,56 @@ test('agent-task: the script never approves by itself, never edits config, never
   const inst = readFileSync(join(repo, 'deploy', 'gateway', 'install-service.sh'), 'utf8');
   assert.match(inst, /ln -sfn \/opt\/agent-core-current\/deploy\/run\/agent-task\.sh \/usr\/local\/sbin\/agent-task\.new && mv -Tf \/usr\/local\/sbin\/agent-task\.new \/usr\/local\/sbin\/agent-task/);
   assert.match(inst, /deploy\/run\/agent-task\.sh; do/);
+});
+
+test('agent-task --path: the paths reach makeTask; the grant holds them with their tiers; each is checked on the fetched main first', () => {
+  const w = world();
+  const r = runTty(w, ['--id', 'scoped-one', '--path', 'src/knowledge/', '--path', 'test/knowledge-scrub.test.js', '--path', 'docs/merge-runbook.md', GOAL]);
+  assert.equal(r.code, 0, r.out);
+  const g = JSON.parse(readFileSync(join(w.S, 'tasks', 'scoped-one', 'grant.json'), 'utf8'));
+  assert.deepEqual(g.scope.paths, ['src/knowledge/', 'test/knowledge-scrub.test.js', 'docs/merge-runbook.md']);
+  assert.deepEqual(g.allowed_risk_tiers, ['low', 'medium']);
+  const L = w.lines();
+  const ls = L.findIndex((l) => /^git -C .*main\.git ls-tree refs\/heads\/main -- src\/knowledge$/.test(l));
+  const made = L.findIndex((l) => /AGENT_TASK_ID=scoped-one /.test(l));
+  assert.ok(ls >= 0 && ls < made, `ls-tree before makeTask\n${L.join('\n')}`);
+  // no --path: a scratch task, as before
+  const w2 = world();
+  assert.equal(runTty(w2, ['--id', 'scratch-two', GOAL]).code, 0);
+  assert.deepEqual(JSON.parse(readFileSync(join(w2.S, 'tasks', 'scratch-two', 'grant.json'), 'utf8')).scope.paths, ['docs/agent-scratch/scratch-two.txt']);
+});
+
+test('agent-task --path refusals: bad characters and more than 10 before anything; not on main, wrong kind and a symlink before the task is made; locked, agent-read and root by makeTask; never an approval', () => {
+  const early = [
+    [['--path', 'docs/a b.md', 'g'], /--path may hold only/],
+    [['--path', 'docs/*.md', 'g'], /--path may hold only/],
+    [['--path', '', 'g'], /--path may hold only/],
+    [[...Array.from({ length: 11 }, (_, i) => ['--path', `docs/f${i}.md`]).flat(), 'g'], /at most 10 --path/],
+    [['--path'], /usage/],
+  ];
+  for (const [args, re] of early) {
+    const w = world(); const r = runTty(w, args);
+    assert.notEqual(r.code, 0); assert.match(r.out, re);
+    assert.ok(!w.lines().some((l) => /^git |bin\/agent|AGENT_TASK_ID=/.test(l)), `${re}: nothing fetched or made`);
+  }
+  const before = [
+    [['--path', 'docs/nope.md', 'g'], /--path docs\/nope\.md is not on main/],
+    [['--path', 'docs/merge-runbook.md/', 'g'], /is not a directory on main/],
+    [['--path', 'src/knowledge', 'g'], /not a regular file on main \(a directory needs a trailing \/\)/],
+    [['--path', 'docs/link.md', 'g'], /not a regular file on main/],
+    [['--path', '.', 'g'], /--path \. is not on main/],
+  ];
+  for (const [args, re] of before) {
+    const w = world(); const r = runTty(w, ['--id', 'pre-x', ...args]);
+    assert.notEqual(r.code, 0); assert.match(r.out, re);
+    assert.ok(!w.lines().some((l) => /bin\/agent|AGENT_TASK_ID=/.test(l)), `${re}: no task, no approval`);
+    assert.ok(!existsSync(join(w.R, 'tasks', 'pre-x')), `${re}: no task folder`);
+  }
+  const byTask = [[['--path', 'deploy/', 'g'], /scope_locked/], [['--path', 'README.md', 'g'], /scope_agent_read/], [['--path', 'docs/', '--path', 'docs/', 'g'], /scope_invalid: a path is listed twice/]];
+  for (const [args, re] of byTask) {
+    const w = world(); const r = runTty(w, ['--id', 'tk-x', ...args]);
+    assert.notEqual(r.code, 0); assert.match(r.out, re); assert.match(r.out, /could not make the task/); assert.doesNotMatch(r.out, /at scopeTiers|Node\.js v/, 'one line, no stack');
+    assert.ok(!w.lines().some((l) => /bin\/agent grant/.test(l)), `${re}: no approval`);
+    assert.ok(!existsSync(join(w.R, 'tasks', 'tk-x')), `${re}: no task folder`);
+  }
 });
