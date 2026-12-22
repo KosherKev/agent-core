@@ -1,5 +1,6 @@
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, rmSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, unlinkSync, rmSync, copyFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request as gatewayRequest } from '../gateway/client.js';
 import { discoveryPath, readDiscovery } from '../gateway/discovery.js';
@@ -7,6 +8,7 @@ import { makeRedactor } from '../builder-redact.js';
 import { makeRunConfig } from './config.js';
 import { checkTask, loadTask, TASK_ID } from './task.js';
 import { runBuilder } from './builder.js';
+import { checkScopeInClone, checkChanges, lockedEntries, parseRaw, parseKind, jsModes, SCOPE_LIMITS } from './scope.js';
 import { writeReport } from './report.js';
 
 // LIVE (6) is no longer returned: a live run is polled like a dry run and a confirmed merge exits OK. The value stays reserved.
@@ -144,7 +146,12 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
       rep.base_sha = git(['rev-parse', 'origin/main'], workdir);
       git(['checkout', '-q', '-b', t.branch, 'origin/main'], workdir);
     } catch { return result(EXIT.FAILED, 'failed', { code: 'clone_failed', detail: 'could not prepare the workdir' }); }
-    if (existsSync(join(workdir, t.target))) return result(EXIT.REFUSED, 'refused', { code: 'target_exists', detail: 'the scratch file already exists on main' });
+    if (t.kind === 'scratch' && existsSync(join(workdir, t.target))) return result(EXIT.REFUSED, 'refused', { code: 'target_exists', detail: 'the scratch file already exists on main' });
+    // a scoped task: every path exists on main as the kind it says (file, or dir/), and none is locked there (the gateway reads the list at the base)
+    if (t.kind === 'scoped') {
+      const sc = checkScopeInClone(t.scope, workdir, lockedEntries(workdir));
+      if (!sc.ok) return result(EXIT.REFUSED, 'refused', { code: sc.code, detail: sc.detail });
+    }
 
     // 5. openRun
     const open = await call('openRun', { run_id: runId, grant: t.grant, provider: config.provider, model: config.model });
@@ -162,7 +169,9 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
     };
     const attempt = (tried, outcome, reason) => journal({ kind: 'attempt', tried: String(tried).slice(0, 200), outcome, reason: String(reason || outcome).slice(0, 300) });
     const issue = (category, severity, description, suggested_fix, issue_kind) => journal({ kind: 'issue', category, description, severity, suggested_fix, ...(issue_kind ? { issue_kind } : {}) });
-    await journal({ kind: 'reservation', doubt: 'The model may fail to finish, write outside its one file, or be blocked by the overseer.', action_taken: 'The run is limited to one scratch file and stops at a recorded merge decision in dry run, or after one merge attempt in live mode.' });
+    await journal(t.kind === 'scoped'
+      ? { kind: 'reservation', doubt: 'The model may fail to finish, change files outside its scope, break a file, or be blocked by the overseer or CI.', action_taken: `The run may add and edit files only under ${t.scope.join(', ').slice(0, 150)}; parse checks run before the push; it stops at a recorded merge decision in dry run, or after one merge attempt in live mode.` }
+      : { kind: 'reservation', doubt: 'The model may fail to finish, write outside its one file, or be blocked by the overseer.', action_taken: 'The run is limited to one scratch file and stops at a recorded merge decision in dry run, or after one merge attempt in live mode.' });
 
     const end = async (exit, outcome, stop, { endOutcome } = {}) => {
       if (!gone) {
@@ -208,7 +217,32 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
       const { code, message } = r.error;
       return { ok: false, kind: GRANT_CODES.has(code) ? 'grant_limit' : code === 'run_not_open' ? 'lost' : 'error', code, message, request_id };
     };
-    const built = await runBuilder({ workdir, task: t, config, model, capability, redact, rec: { attempt: (a, b, c) => attempt(a, b, c), issue: (k, c, s, d, f) => issue(c, s, d, f, k) } });
+    // the parse checks for a scoped run: read, never run, the changed code (node --check parses only; JSON.parse)
+    const check = t.kind !== 'scoped' ? null : async () => {
+      try {
+        git(['add', '-A'], workdir);
+        const names = git(['diff', '--cached', '--name-only', '-z', '--no-renames', rep.base_sha], workdir).split('\0').filter(Boolean);
+        for (const f of names) {
+          const kind = parseKind(f); const abs = join(workdir, f);
+          if (!kind || !existsSync(abs)) continue;
+          if (kind === 'json') { try { JSON.parse(readFileSync(abs, 'utf8')); } catch (e) { return `${f}: not valid JSON (${String(e.message).slice(0, 200)})`; } continue; }
+          let err = null;
+          for (const ext of jsModes(f, workdir)) {
+            const tmp = mkdtempSync(join(tmpdir(), 'agent-check-'));
+            const copy = join(tmp, `check${ext}`);
+            try {
+              copyFileSync(abs, copy);
+              const r = (deps.spawnSync ?? spawnSync)(process.execPath, ['--check', copy], { encoding: 'utf8', timeout: 20_000, env: { PATH: process.env.PATH ?? '' } });
+              if (r.status === 0) { err = null; break; }
+              err = String(r.stderr || r.error?.message || 'node --check failed').split(copy).join(f);
+            } finally { rmSync(tmp, { recursive: true, force: true }); }
+          }
+          if (err !== null) return `${f}: does not parse (${err.slice(0, 600)})`;
+        }
+        return null;
+      } catch { return 'the changed files could not be listed'; }
+    };
+    const built = await runBuilder({ workdir, task: t, config, model, capability, check, redact, rec: { attempt: (a, b, c) => attempt(a, b, c), issue: (k, c, s, d, f) => issue(c, s, d, f, k) } });
     rep.builder = { status: built.status, steps: built.steps, tool_calls: built.tool_calls, ...(built.capability_calls ? { capability_calls: built.capability_calls } : {}) };
     if (built.status === 'lost') { gone = true; return result(EXIT.UNKNOWN, 'failed', { code: built.code ?? 'run_not_open', detail: 'the gateway lost the run during the build' }); }
     if (built.status === 'grant_limit') return end(EXIT.GRANT_LIMIT, 'failed', { code: built.code ?? 'grant_limit', detail: built.detail }, { endOutcome: 'failed' });
@@ -226,7 +260,19 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
         return names.length === 1 && names[0] === t.target && raw.length === 1 && /^:000000 100644 \S+ \S+ A\t/.test(raw[0]);
       } catch { return false; }
     })();
-    if (!scopeOk) return end(EXIT.FAILED, 'failed', { code: 'prepush_scope_failed', detail: 'the change is not exactly the one scoped new file; nothing was pushed' }, { endOutcome: 'failed' });
+    if (t.kind === 'scratch' && !scopeOk) return end(EXIT.FAILED, 'failed', { code: 'prepush_scope_failed', detail: 'the change is not exactly the one scoped new file; nothing was pushed' }, { endOutcome: 'failed' });
+    if (t.kind === 'scoped') {
+      // add and modify only, at most SCOPE_LIMITS files and bytes, every path inside the scope by the gateway's own matcher, none locked, text only
+      let verdict;
+      try {
+        const changes = parseRaw(git(['diff', '--raw', '-z', '--no-renames', `${rep.base_sha}..HEAD`], workdir));
+        const bytes = Buffer.byteLength(git(['diff', '--no-renames', `${rep.base_sha}..HEAD`], workdir), 'utf8');
+        const binary = git(['diff', '--numstat', '-z', '--no-renames', `${rep.base_sha}..HEAD`], workdir).split('\0').filter((l) => l.startsWith('-\t-\t')).map((l) => l.slice(4));
+        verdict = checkChanges({ changes, bytes, binary, scope: t.scope, locked: lockedEntries(workdir), scratchDir: config.scratch_dir });
+        if (verdict.ok) rep.changed_files = changes.map((c) => `${c.status} ${c.path}`).slice(0, SCOPE_LIMITS.MAX_FILES);
+      } catch { verdict = { ok: false, detail: 'the change could not be read' }; }
+      if (!verdict.ok) return end(EXIT.FAILED, 'failed', { code: 'prepush_scope_failed', detail: `${verdict.detail}; nothing was pushed` }, { endOutcome: 'failed' });
+    }
 
     // 10. pushBranch, never retried
     const bundleFile = join(config.workdir_root, `${runId}.bundle`);
