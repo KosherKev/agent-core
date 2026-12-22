@@ -34,6 +34,7 @@
 /test/gateway-store.test.js @KosherKev
 /test/gateway-tools.test.js @KosherKev
 /test/gateway-one-run.test.js @KosherKev
+/test/deploy-agent-task.test.js @KosherKev
 /schemas/ @KosherKev
 /package.json @KosherKev
 /package-lock.json @KosherKev

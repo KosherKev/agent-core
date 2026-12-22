@@ -8,6 +8,24 @@ Status: `agent run <task directory>` is wired to this loop. `bin/agent` loads `s
 
 One new file per task: `docs/agent-scratch/<task_id>.txt`. The grant's `scope.paths` lists exactly that path. The path is under `docs/` so it is risk tier low, and it ends in `.txt` because recall indexes only `LOG.md` and `docs/**/*.md`, so no agent loads it as context. `test/knowledge-scratch-pin.test.js` fails if recall ever indexes it. The builder cannot read any other task's scratch file.
 
+## One command (agent-task)
+
+On the VM, the whole run is one root command: `agent-task "<goal>"` (or `agent-task --id <task-id> "<goal>"`). From the Mac:
+
+    caffeinate -i limactl shell mcp-proof sudo agent-task "<goal>"
+
+`deploy/run/agent-task.sh` (linked as `/usr/local/sbin/agent-task` by install-service.sh) does, in order: refuse unless root on a terminal with
+the gateway active, no merge hold, no merge with an unknown outcome and, in live mode, today's cap not used; fetch GitHub's main (the run
+config's `clone_url`) into the root-owned cache `/var/lib/agent-task/main.git` and hand it to the runner's `origin.git` as a bundle; make the
+task as the runner (task id `t-<yyyymmdd>-<hhmmss>` UTC unless `--id`); copy `grant.json` and `spec.txt` into `/var/lib/agent-task/tasks/<id>/`
+(read as the runner); run `agent grant approve` as the gateway user, which shows its own screen and waits for `y` (the one approval); run the
+task as the runner; print the report's key lines and the gateway state, and exit with the run's exit code. It never approves by itself (no
+`--yes`), never edits the gateway config, never sets or releases a hold and never resolves a merge. The fetch need not be trusted: the
+gateway reads GitHub's main itself at push time and refuses a branch not built on it (`push_behind_main`).
+
+An approved grant is good for one run: a second `openRun` with the same grant (or another grant with the same task id) is refused
+`grant_used`. To run again, make a new task.
+
 ## Make a task
 
 `makeTask` (in `src/run/task.js`) writes three files from a task id and a goal:

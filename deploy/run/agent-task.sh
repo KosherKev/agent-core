@@ -1,0 +1,109 @@
+#!/bin/bash
+# agent-core one-command run (BOARD N1, specs/one-command-run-spec.md). Run as root, by hand, on the Linux host where the gateway runs:
+#
+#   agent-task "<goal>"                 (task id t-<yyyymmdd>-<hhmmss>, UTC)
+#   agent-task --id <task-id> "<goal>"
+#
+# From the Mac, one line:  caffeinate -i limactl shell mcp-proof sudo agent-task "<goal>"
+#
+# Steps: refuse unless root on a terminal with the gateway active, no merge hold, no merge with an unknown outcome and (in live mode)
+# the day's cap not used; fetch GitHub's main into a root-owned cache and hand it to the runner's origin.git as a bundle; make the task
+# as the runner; copy grant.json and spec.txt into a root-owned folder (read as the runner, so a symlink reaches nothing more than the
+# runner can read); show the gateway's own approve screen (the one approval: Kevin types y); run the task as the runner; print a summary.
+# It never approves by itself (no --yes), never edits config.json, never sets or releases a hold and never resolves a merge.
+# The fetch need not be trusted: the gateway re-reads GitHub's main at push time and refuses a branch that is not built on it.
+set -euo pipefail
+die() { echo "agent-task: $*" >&2; exit 1; }
+say() { echo "agent-task: $*"; }
+
+# Paths. AGENT_TASK_* overrides exist for the tests only; sudo's env_reset drops them in normal use.
+I="${AGENT_TASK_INSTALL:-/opt/agent-core-current}"
+N="${AGENT_TASK_NODE:-/opt/agent-core-node}"
+H="${AGENT_TASK_HOME:-/var/lib/agent-gateway/agent-home}"
+R="${AGENT_TASK_RUNNER_ROOT:-/home/agentrun/real}"
+S="${AGENT_TASK_STATE:-/var/lib/agent-task}"
+SOCK="${AGENT_TASK_SOCKET:-/run/agent-gateway/gateway.sock}"
+GWU=agentgw; RUNU=agentrun
+
+ID=''; GOAL=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --id) [ $# -ge 2 ] || die "usage: agent-task [--id <task-id>] \"<goal>\""; ID="$2"; shift 2 ;;
+    --*) die "usage: agent-task [--id <task-id>] \"<goal>\" (unknown option $1)" ;;
+    *) [ -z "$GOAL" ] || die "usage: agent-task [--id <task-id>] \"<goal>\" (put the goal in one pair of quotes)"; GOAL="$1"; shift ;;
+  esac
+done
+[[ "$GOAL" =~ [^[:space:]] ]] || die "usage: agent-task [--id <task-id>] \"<goal>\" (the goal is empty)"
+[ -n "$ID" ] || ID="t-$(date -u +%Y%m%d-%H%M%S)"
+[[ "$ID" =~ ^[a-z0-9][a-z0-9-]{2,60}$ ]] || die "the task id must be 3 to 61 of a-z, 0-9 and -, starting with a letter or digit"
+
+# ---- 1. refusals, before anything is written or spent ----
+[ "$(id -u)" = 0 ] || die "run as root"
+[ -t 0 ] && [ -t 1 ] || die "needs a terminal: the approval asks you to type y"
+systemctl is-active --quiet agent-gateway || die "the gateway (agent-gateway) is not active"
+[ -x "$N" ] && [ -f "$I/bin/agent" ] && [ -f "$I/src/run/task.js" ] || die "no install at $I (or no node at $N)"
+[ -d "$R/origin.git" ] && [ -f "$R/run-config.json" ] || die "no runner origin.git or run-config.json under $R"
+[ ! -e "$R/tasks/$ID" ] || die "task $ID already exists ($R/tasks/$ID); pick another --id"
+
+state() {
+  runuser -u "$GWU" -- env AGENT_HOME="$H" AGENT_TASK_I="$I" "$N" --input-type=module -e '
+    const I = process.env.AGENT_TASK_I;
+    const { loadConfig } = await import(I + "/src/gateway/config.js");
+    const { readHold, scanMerges, countForDay, dayKey } = await import(I + "/src/gateway/mergelog.js");
+    const l = loadConfig(process.env.AGENT_HOME);
+    if (!l.valid) { console.log("error=config"); process.exit(0); }
+    const c = l.config; let s;
+    try { s = scanMerges(c.runs_dir); } catch { console.log("error=merge_records"); process.exit(0); }
+    const live = c.github.merge_mode === "live";
+    console.log(`mode=${c.github.merge_mode} live_repos=${c.github.live_repos.join(",") || "none"} today=${countForDay(s, dayKey(Date.now()))} cap=${c.github.max_merges_per_day} hold=${readHold(c.home) ? "on" : "none"} unknown=${s.pending.length + s.unconfirmed.length} live=${live ? 1 : 0}`);'
+}
+field() { sed -n "s/.*\b$1=\([^ ]*\).*/\1/p" <<<"$ST"; }
+ST="$(state)" || die "could not read the gateway's state"
+case "$ST" in error=*) die "could not read the gateway's state (${ST#error=})" ;; esac
+say "gateway: $ST"
+[ "$(field hold)" = none ] || die "a merge hold is set; nothing was started (agent merge:release when you mean it)"
+[ "$(field unknown)" = 0 ] || die "a merge with an unknown outcome is unresolved; nothing was started (docs/merge-runbook.md, agent merge:resolve)"
+if [ "$(field live)" = 1 ] && [ "$(field today)" -ge "$(field cap)" ]; then die "today's merge cap is used ($(field today) of $(field cap), UTC day); nothing was started"; fi
+
+# ---- 2. fresh main: GitHub's main into a root-owned cache, then into the runner's origin.git as a bundle ----
+URL="$(runuser -u "$RUNU" -- env AGENT_RUN_CONFIG="$R/run-config.json" AGENT_TASK_I="$I" "$N" --input-type=module -e 'const c = await import(process.env.AGENT_TASK_I + "/src/run/config.js"); console.log(c.loadRunConfig().clone_url)')"
+[[ "$URL" =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "the run config's clone_url is not a https://github.com/<owner>/<repo> address"
+install -d -o root -g root -m 0755 "$S" "$S/tasks"
+[ -d "$S/main.git" ] || git init -q --bare "$S/main.git"
+git -C "$S/main.git" fetch -q --no-tags "$URL" +refs/heads/main:refs/heads/main || die "could not fetch main from $URL"
+MAIN="$(git -C "$S/main.git" rev-parse refs/heads/main)"
+rm -f "$S/main.bundle"; git -C "$S/main.git" bundle create -q "$S/main.bundle" refs/heads/main; chmod 0644 "$S/main.bundle"
+runuser -u "$RUNU" -- git -C "$R/origin.git" fetch -q "$S/main.bundle" +refs/heads/main:refs/heads/main || die "could not update the runner's origin.git"
+[ "$(runuser -u "$RUNU" -- git -C "$R/origin.git" rev-parse refs/heads/main)" = "$MAIN" ] || die "the runner's origin.git does not show the fetched main"
+say "main: $MAIN"
+
+# ---- 3. the task, made by the runner ----
+runuser -u "$RUNU" -- env HOME=/home/agentrun AGENT_HOME="$H" AGENT_RUN_CONFIG="$R/run-config.json" AGENT_TASK_I="$I" AGENT_TASK_ID="$ID" AGENT_TASK_GOAL="$GOAL" AGENT_TASK_DIR="$R/tasks/$ID" "$N" --input-type=module -e '
+  const e = process.env;
+  const t = await import(e.AGENT_TASK_I + "/src/run/task.js"); const c = await import(e.AGENT_TASK_I + "/src/run/config.js");
+  const r = t.makeTask({ task_id: e.AGENT_TASK_ID, goal: e.AGENT_TASK_GOAL, dir: e.AGENT_TASK_DIR, config: c.loadRunConfig() });
+  console.log(`agent-task: task ${r.task_id} goal sha256 ${r.goal_sha256}`);' || die "could not make the task"
+
+# ---- 4. a root-owned copy for the approval ----
+T="$S/tasks/$ID"
+install -d -o root -g root -m 0755 "$T"
+for f in grant.json spec.txt; do
+  runuser -u "$RUNU" -- cat -- "$R/tasks/$ID/$f" >"$T/$f.new" || die "could not copy $f"
+  chmod 0644 "$T/$f.new"; mv -f "$T/$f.new" "$T/$f"
+done
+
+# ---- 5. the one approval: the gateway's own screen, answered by Kevin ----
+runuser -u "$GWU" -- env AGENT_HOME="$H" "$N" "$I/bin/agent" grant approve "$T/grant.json" --spec "$T/spec.txt" || die "not approved; nothing was run (task $ID kept in $R/tasks/$ID for the record)"
+
+# ---- 6. the run ----
+set +e
+runuser -u "$RUNU" -- env HOME=/home/agentrun AGENT_HOME="$H" AGENT_GATEWAY_SOCKET="$SOCK" AGENT_RUN_CONFIG="$R/run-config.json" "$N" "$I/bin/agent" run "$R/tasks/$ID" --gateway-user "$GWU" 2>&1 | tee "$T/run.log"
+RC=${PIPESTATUS[0]}
+set -e
+
+# ---- 7. summary ----
+echo "---- agent-task summary: task $ID, exit $RC ----"
+REPORT="$(sed -n 's/^report: //p' "$T/run.log" | tail -n 1)"
+if [ -n "$REPORT" ]; then runuser -u "$RUNU" -- grep -E '^(LIVE MERGE|outcome|stop|pr|review|decision [0-9]+ \(final\))' -- "$REPORT" | head -n 12 || true; fi
+ST="$(state)" && say "gateway after: $ST" || say "could not read the gateway's state after the run"
+exit "$RC"
