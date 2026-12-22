@@ -20,10 +20,12 @@ export function sanitizeDeep(v, opts) {
   return v;
 }
 
-/** The plain text form. The first line says LIVE MODE SEEN when a decision reported live mode. */
+/** The plain text form. When a live merge was attempted the first line says so: LIVE MERGE (confirmed) or LIVE MERGE NOT DONE. */
 export function reportText(r) {
   const L = [];
-  if (r.live_mode_seen) L.push('LIVE MODE SEEN: a decision reported live mode; the loop stopped and made no further call.');
+  const m = r.merge;
+  if (m && m.merged === true) L.push(`LIVE MERGE: PR ${m.pr ?? '-'} merged as ${m.merge_commit_sha ?? '-'} (main before ${m.prev_main_sha ?? '-'})`);
+  else if (m) L.push(`LIVE MERGE NOT DONE: ${m.outcome ?? 'unknown'}${m.error ? ` (${m.error})` : ''}${m.pr ? ` on PR ${m.pr}` : ''}`);
   L.push(`run ${r.run_id ?? '-'}  task ${r.task_id ?? '-'}`);
   L.push(`outcome: ${r.outcome}  exit: ${r.exit}${r.stop ? `  stop: ${r.stop.code}` : ''}`);
   if (r.stop?.detail) L.push(`detail: ${r.stop.detail}`);

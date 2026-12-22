@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runTask, EXIT } from '../src/run/loop.js';
-import { sanitize, reportText } from '../src/run/report.js';
+import { sanitize, sanitizeDeep, reportText } from '../src/run/report.js';
 import { makeEnv, newTask, startFakeGateway, baseDeps, writeReply, finalReply } from './run-fake-gateway.test.js';
 
 const SECRET = `fake-secret-${'q7'.repeat(12)}`;
@@ -33,11 +33,20 @@ test('sanitize folds dashes, drops non-ASCII, removes known paths and key shapes
   assert.ok(!sanitize(`k ${KEYSHAPE}`).includes(KEYSHAPE));
 });
 
-test('the text report opens with LIVE MODE SEEN only when live mode was seen, and lists the decisions', () => {
+test('the text report opens with LIVE MERGE for a confirmed live merge, LIVE MERGE NOT DONE for a failed or unclear one, and nothing extra otherwise', () => {
   const base = { run_id: 'r', task_id: 't', outcome: 'ok', exit: 0, calls: [{ method: 'ping' }], decisions: [{ mode: 'dry_run', eligible: true, would_merge: false, failing: [] }], final_decision: 0, notes: [] };
-  assert.ok(!reportText(base).startsWith('LIVE MODE SEEN'));
-  assert.ok(reportText({ ...base, live_mode_seen: true }).startsWith('LIVE MODE SEEN'));
+  assert.ok(reportText(base).startsWith('run r  task t'));
+  assert.ok(!reportText({ ...base, live_mode_seen: true }).includes('LIVE MODE SEEN'), 'the old live_mode_seen flag prints nothing');
+  const c = 'c'.repeat(40); const d = 'd'.repeat(40);
+  assert.equal(reportText({ ...base, outcome: 'merged', merge: { merged: true, pr: 7, merge_commit_sha: c, prev_main_sha: d } }).split('\n')[0], `LIVE MERGE: PR 7 merged as ${c} (main before ${d})`);
+  assert.equal(reportText({ ...base, merge: { merged: false, pr: 7, outcome: 'merge_failed', error: 'http_405' } }).split('\n')[0], 'LIVE MERGE NOT DONE: merge_failed (http_405) on PR 7');
+  assert.equal(reportText({ ...base, merge: { merged: false, outcome: 'merge_unconfirmed' } }).split('\n')[0], 'LIVE MERGE NOT DONE: merge_unconfirmed');
   assert.match(reportText(base), /decision 1 \(final\)/);
+});
+
+test('the merge object is sanitized like the rest of the report', () => {
+  const clean = sanitizeDeep({ merge: { merged: false, outcome: 'merge_failed', error: `x ${KEYSHAPE}` } });
+  assert.ok(!JSON.stringify(clean).includes(KEYSHAPE));
 });
 
 test('the text report lists each failed check with its detail under its decision, and old decisions without details still print', () => {
