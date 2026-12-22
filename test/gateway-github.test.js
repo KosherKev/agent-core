@@ -119,20 +119,59 @@ async function reportScenario() {
   return { s, w };
 }
 const runReport = async (s, deps = {}) => { const out = []; const err = []; const code = await mergeReportCommand([], { home: s.t.home, io: { out: (l) => out.push(l), err: (l) => err.push(l) }, deps: { getuid: () => s.config.identities.gateway_uid, ...deps } }); return { code, out, err }; };
-test('merge:report: one line per decision; marks eligible-but-closed and merged-though-not-eligible; GitHub failures print state unknown', async () => {
+test('merge:report: one line per decision; judges each run\'s final decision only; GitHub failures print state unknown', async () => {
   const { s, w } = await reportScenario();
   try {
     const mk = (state, merged, by) => ({ getPull: async () => ({ state, merged, merged_by: by ? { login: by } : null }) });
+    // r1: eligible, then not eligible after a check failed. Closed unmerged agrees with the final verdict: no disagreement.
     let r = await runReport(s, { github: mk('closed', false) });
-    assert.equal(r.code, EXIT.OK); assert.equal(r.out.length, 3, r.out.join('\n'));
-    assert.match(r.out[0], /^r1 +PR #7 +eligible yes +failed: none +overseer approved +closed unmerged +DISAGREE: eligible but the PR was closed unmerged/);
-    assert.match(r.out[1], /eligible no +failed: checks +overseer approved +closed unmerged$/); assert.match(r.out[2], /1 disagreement/);
+    assert.equal(r.code, EXIT.OK); assert.equal(r.out.length, 2, r.out.join('\n'));
+    assert.match(r.out[0], /^r1 +PR #7 +eligible yes +failed: none +overseer approved +closed unmerged +earlier decision \(not judged\)$/);
+    assert.match(r.out[1], /eligible no +failed: checks +overseer approved +closed unmerged$/);
+    assert.ok(r.out.every((l) => !/DISAGREE|disagreement/.test(l)));
     r = await runReport(s, { github: mk('closed', true, 'kevin') });
     assert.match(r.out[1], /merged by kevin +DISAGREE: merged though not eligible/); assert.doesNotMatch(r.out[0], /DISAGREE/);
+    assert.match(r.out[0], /earlier decision \(not judged\)$/); assert.match(r.out[2], /^1 disagreement/);
     r = await runReport(s, { github: mk('open') }); assert.ok(r.out.every((l) => !/DISAGREE/.test(l)));
     r = await runReport(s, { github: { getPull: async () => { throw new GithubError('http_500'); } } });
-    assert.ok(r.out.slice(0, 2).every((l) => /state unknown$/.test(l)));
-    r = await runReport(s, { github: { getPull: async () => ({ state: 'weird' }) } }); assert.ok(r.out.slice(0, 2).every((l) => /state unknown$/.test(l)));
+    assert.ok(r.out.slice(0, 2).every((l) => /state unknown( +earlier decision \(not judged\))?$/.test(l)));
+    r = await runReport(s, { github: { getPull: async () => ({ state: 'weird' }) } }); assert.ok(r.out.slice(0, 2).every((l) => /state unknown( +earlier decision \(not judged\))?$/.test(l)));
+  } finally { await s.close(); }
+});
+// Decision lines written straight into the runs directory, as the gateway writes them (one requestMerge line per decision).
+const decLine = (run_id, pr, eligible, failed = []) => JSON.stringify({ ts: '2026-12-22T00:00:00.000Z', kind: 'requestMerge', run_id, mode: 'live', config_mode: 'live', repo: 'o/r', branch: `task/${run_id}`, pr,
+  checks: ['run', 'pr', 'up_to_date', 'checks', 'locked_paths', 'risk_tier', 'context_paths', 'overseer'].map((name) => ({ name, ok: !failed.includes(name), detail: failed.includes(name) ? 'not_completed: tests' : 'ok' })), eligible, would_merge: eligible });
+test('merge:report: a polled run is judged on its last line; single-decision runs as before; each run on its own; a line with no run_id alone', async () => {
+  const s = await mergeScenario({ world: goodWorld() });
+  try {
+    const dir = s.config.runs_dir;
+    writeFileSync(join(dir, 'a-polled.merges.jsonl'), [decLine('a-polled', 11, false, ['up_to_date', 'checks']), decLine('a-polled', 11, false, ['checks']), decLine('a-polled', 11, true)].join('\n') + '\n', { mode: 0o600 });
+    writeFileSync(join(dir, 'b-single.merges.jsonl'), decLine('b-single', 12, false, ['locked_paths']) + '\n', { mode: 0o600 });
+    writeFileSync(join(dir, 'c-single.merges.jsonl'), decLine('c-single', 13, true) + '\n', { mode: 0o600 });
+    const noId = JSON.parse(decLine('x', 14, true)); delete noId.run_id;
+    writeFileSync(join(dir, 'd-noid.merges.jsonl'), [JSON.stringify(noId), JSON.stringify(noId)].join('\n') + '\n', { mode: 0o600 });
+    const fate = (byPr) => ({ getPull: async (_repo, n) => byPr[n] });
+    const merged = { state: 'closed', merged: true, merged_by: { login: 'KosherBot' } };
+    const closed = { state: 'closed', merged: false };
+    // a-polled merged: its two pending lines are earlier, not judged; the final eligible line agrees. b-single merged though not
+    // eligible: flagged as before. c-single closed though eligible: flagged as before. The two run_id-less lines are judged alone.
+    let r = await runReport(s, { github: fate({ 11: merged, 12: merged, 13: closed, 14: closed }) });
+    const line = (re) => r.out.filter((l) => re.test(l));
+    assert.equal(line(/^a-polled/).length, 3);
+    assert.equal(line(/^a-polled.*earlier decision \(not judged\)$/).length, 2);
+    assert.match(line(/^a-polled/)[2], /eligible yes +failed: none +overseer approved +merged by KosherBot$/);
+    assert.match(line(/^b-single/)[0], /merged by KosherBot +DISAGREE: merged though not eligible$/);
+    assert.match(line(/^c-single/)[0], /closed unmerged +DISAGREE: eligible but the PR was closed unmerged$/);
+    assert.equal(line(/PR #14 .*DISAGREE: eligible but the PR was closed unmerged$/).length, 2, 'lines with no run_id are each judged');
+    assert.match(r.out.at(-1), /^4 disagreement\(s\)$/);
+    // a-polled closed unmerged instead: its final line was eligible, so it is flagged once, on that line only.
+    r = await runReport(s, { github: fate({ 11: closed, 12: merged, 13: closed, 14: closed }) });
+    assert.equal(r.out.filter((l) => /^a-polled.*DISAGREE/.test(l)).length, 1);
+    assert.match(r.out.filter((l) => /^a-polled/.test(l))[2], /DISAGREE: eligible but the PR was closed unmerged$/);
+    // GitHub unreachable: no verdicts at all, earlier lines still tagged.
+    r = await runReport(s, { github: { getPull: async () => { throw new GithubError('http_500'); } } });
+    assert.ok(r.out.every((l) => !/DISAGREE|disagreement/.test(l)));
+    assert.equal(r.out.filter((l) => /state unknown +earlier decision \(not judged\)$/.test(l)).length, 2);
   } finally { await s.close(); }
 });
 test('merge:report: gateway user only; with no GitHub access rows print state unknown; usage lists it; arguments refused', async () => {

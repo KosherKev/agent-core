@@ -306,7 +306,7 @@ async function grantCommand(args, { home, io, deps }) {
 
 /**
  * `agent merge:report`: gateway user only. Reads every <runs_dir>/*.merges.jsonl, prints one line per decision, then asks GitHub for the PR's later
- * state and marks a disagreement. A GitHub failure for a row is printed as `state unknown`. deps (tests): { getuid, github (client), readRuns }.
+ * state and marks a disagreement on each run's final decision only (earlier lines are tagged `earlier decision (not judged)`). A GitHub failure for a row is printed as `state unknown`. deps (tests): { getuid, github (client), readRuns }.
  */
 export async function mergeReportCommand(args, { home, io, deps }) {
   const fail = (m) => { io.err(`agent merge:report: ${m}`); return EXIT.FAILED; };
@@ -336,7 +336,12 @@ export async function mergeReportCommand(args, { home, io, deps }) {
   if (!rows.length) io.out('no merge decisions recorded');
   const short = (s, k = 60) => String(s ?? '').replace(/[^A-Za-z0-9._/@+ :#()-]/g, '?').slice(0, k);
   const states = new Map(); let disagreements = 0;
-  for (const e of rows) {
+  // Only each run's final decision is judged against the PR's fate: a run that polls writes several lines, and an earlier
+  // "not eligible, checks pending" line is not the gateway's answer. Lines in a run file are append-only, so the last one read wins.
+  const runKey = (e, i) => (typeof e.run_id === 'string' && e.run_id ? `run:${e.run_id}` : `row:${i}`);
+  const lastOf = new Map(); rows.forEach((e, i) => lastOf.set(runKey(e, i), i));
+  for (const [i, e] of rows.entries()) {
+    const judged = lastOf.get(runKey(e, i)) === i;
     const failed = (Array.isArray(e.checks) ? e.checks : []).filter((c) => c && c.ok === false && c.name !== 'overseer').map((c) => short(c.name, 30));
     const ovc = (Array.isArray(e.checks) ? e.checks : []).find((c) => c && c.name === 'overseer');
     const ovOut = ovc ? (ovc.ok === true ? 'approved' : short(ovc.detail ?? 'unknown', 30)) : 'n/a';
@@ -347,9 +352,10 @@ export async function mergeReportCommand(args, { home, io, deps }) {
       if (!states.has(key)) { try { const pr = await gh.getPull(e.repo, e.pr); states.set(key, pr?.state === 'open' ? 'open' : pr?.state === 'closed' ? (pr.merged === true ? `merged by ${short(pr.merged_by?.login ?? 'unknown', 40)}` : 'closed unmerged') : 'state unknown'); } catch { states.set(key, 'state unknown'); } }
       state = states.get(key);
     }
-    if (e.eligible === true && state === 'closed unmerged') note = '  DISAGREE: eligible but the PR was closed unmerged';
-    if (e.eligible !== true && state.startsWith('merged by')) note = '  DISAGREE: merged though not eligible';
-    if (note) disagreements += 1;
+    if (!judged) note = '  earlier decision (not judged)';
+    else if (e.eligible === true && state === 'closed unmerged') note = '  DISAGREE: eligible but the PR was closed unmerged';
+    else if (e.eligible !== true && state.startsWith('merged by')) note = '  DISAGREE: merged though not eligible';
+    if (note.startsWith('  DISAGREE')) disagreements += 1;
     io.out(redact(`${short(e.run_id, 60)}  PR ${e.pr === null || e.pr === undefined ? '-' : `#${short(e.pr, 12)}`}  eligible ${e.eligible === true ? 'yes' : 'no'}  ${failed.length ? `failed: ${failed.join(', ')}` : 'failed: none'}  overseer ${ovOut}${extra}  ${state}${note}`));
   }
   if (disagreements) io.out(`${disagreements} disagreement(s)`);
