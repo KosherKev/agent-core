@@ -1,0 +1,1 @@
+The path.extname() method returns the extension of the path, from the last occurrence of the '.' (period) character to the end of the string in the last portion of the path.
