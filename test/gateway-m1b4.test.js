@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync, mkdtempSync, readFileSync, existsSync, statSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { tempHome } from './gateway-helpers.js';
+import { tempHome, writeSpecFor } from './gateway-helpers.js';
 import { validateConfig, defaultConfig } from '../src/gateway/config.js';
 import { startGateway } from '../src/gateway/cli.js';
 
@@ -150,7 +150,7 @@ import { readHold, writeHold, removeHold, scanMerges, countForDay, dayKey, holdP
 const liveS = (o = {}) => { const { tempOpts, ...rest } = o; return mergeScenario({ mode: 'live', overseerCfg: OVCFG, tempOpts: { live_repos: [REPO], ...tempOpts }, ...rest }); };
 const puts = (s) => s.fake.requests.filter((q) => q.method === 'PUT');
 const kinds = (s) => s.lines().map((l) => l.kind);
-const mergeCall = (s, id = 'r1') => s.call('requestMerge', { run_id: id });
+const mergeCall = (s, id = 'r1') => s.call('requestMerge', { run_id: as(s, id) });
 const TEMPLATE = (sha, taskId, runId) => JSON.stringify({ sha, merge_method: 'merge', commit_title: `Merge task ${taskId} (run ${runId})` });
 
 test('live: a confirmed merge makes exactly one PUT with the exact body, records attempt then result, marks the run merged, and a second call makes no request at all', async () => {
@@ -286,15 +286,24 @@ import { join as pjoin } from 'node:path';
 import { main, EXIT, USAGE } from '../src/gateway/cli.js';
 import { recordMerge } from '../src/gateway/merge.js';
 
-/** A second run on the same gateway, with the same grant, push record and approving review as r1 (so the same world serves it). */
+/**
+ * A second run on the same gateway. One run per grant (2026-12-22): it gets its own task and grant (task id `<t1>-<id>`), with the same
+ * spec, push record and approving review as r1 except for the branch. `as(s, id)` points the fake PR at that run's branch before a call.
+ */
 async function addRun(s, id) {
-  const o = await s.call('openRun', { run_id: id, grant: s.grant }); assert.equal(o.ok, true, JSON.stringify(o));
+  const taskId = `${s.grant.task_id}-${id}`;
+  const grant = { ...s.grant, task_id: taskId };
+  writeSpecFor(s.config, grant, 'Write docs/a.md saying hello.');
+  const o = await s.call('openRun', { run_id: id, grant }); assert.equal(o.ok, true, JSON.stringify(o));
   const fn = id.replace(/:/g, '_');
   for (const [from, to] of [[s.pushes, `${fn}.pushes.jsonl`], [s.reviews, `${fn}.reviews.jsonl`]]) {
-    const j = JSON.parse(readFileSync(from, 'utf8').split('\n')[0]); j.run_id = id;
+    const j = JSON.parse(readFileSync(from, 'utf8').split('\n')[0]); j.run_id = id; j.branch = `task/${taskId}`;
     writeFileSync(pjoin(s.config.runs_dir, to), `${JSON.stringify(j)}\n`, { mode: 0o600 });
   }
+  (s.branches ??= { r1: `task/${s.grant.task_id}` })[id] = `task/${taskId}`;
 }
+/** Point the fake GitHub PR at the branch of run `id` (r1 by default), then make the merge call for that run. */
+const as = (s, id = 'r1') => { if (s.branches) s.world.pr = { ...s.world.pr, head: { ...s.world.pr.head, ref: s.branches[id] } }; return id; };
 const cli = async (s, argv, { uid = s.config.identities.gateway_uid, now } = {}) => {
   const out = []; const err = [];
   const code = await main(argv, { env: { AGENT_HOME: s.t.home }, io: { out: (l) => out.push(l), err: (l) => err.push(l) }, deps: { getuid: () => uid, ping: async () => null, github: { getPull: async () => ({ state: 'open' }) }, ...(now ? { now } : {}) } });

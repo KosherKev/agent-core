@@ -112,7 +112,7 @@ function build(dir, { now = Date.now, lockTimeoutMs = 5000, lockMaxAgeMs = 300_0
     remaining(grant) {
       const key = keyOf(grant); const lim = limitsOf(grant);
       const st = readState(fileOf(key));
-      if (st.key === null) return Object.freeze({ key, ...lim, settled_micro: 0, open_micro: 0, remaining_micro: lim.budget_micro, calls_used: 0, calls_remaining: lim.max_tool_calls, capability_calls: Object.freeze({}) });
+      if (st.key === null) return Object.freeze({ key, ...lim, settled_micro: 0, open_micro: 0, remaining_micro: lim.budget_micro, calls_used: 0, calls_remaining: lim.max_tool_calls, capability_calls: Object.freeze({}), runs: 0 });
       if (st.fingerprint !== sha256(canonicalJson(grant))) fail('grant differs from the one first recorded under this key; refusing');
       return view(st);
     },
