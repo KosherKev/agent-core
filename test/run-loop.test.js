@@ -145,18 +145,130 @@ test('T10 a grant limit during the build: no push, exit 4', async () => {
   }
 });
 
-test('T11 a decision in live mode: no further gateway call, LIVE MODE SEEN first, exit 6', async () => {
-  const w = await world({ requestMerge: goodDecision({ mode: 'live' }) });
-  const r = await w.run();
-  assert.equal(r.exit, EXIT.LIVE);
-  assert.equal(w.gw.methods().at(-1), 'requestMerge');
-  assert.equal(readFileSync(r.files.text, 'utf8').split('\n')[0].startsWith('LIVE MODE SEEN'), true);
-  await w.done();
-  const m = await world({ requestMerge: goodDecision({ merge: { merged: true } }) });
-  const r2 = await m.run();
-  assert.equal(r2.exit, EXIT.LIVE);
-  assert.equal(m.gw.count('requestMerge'), 1);
-  await m.done();
+// ---- live mode (the exit-6 fix): polled like a dry run; one merge attempt at most; a confirmed merge exits 0
+const MSHA = 'c'.repeat(40); const PREV = 'd'.repeat(40);
+const livePending = decisionWith({ checks: 'not_completed: tests', up_to_date: 'current with main; GitHub reports blocked by rules (usually the required checks: see checks)' }, { mode: 'live', pr: { number: 7 } });
+const liveMerged = goodDecision({ mode: 'live', would_merge: true, pr: { number: 7 }, merge: { merged: true, merge_commit_sha: MSHA, prev_main_sha: PREV } });
+/** Run a world and always close it; `guard` fails the test if requestMerge is called again after an answer that attempted a merge. */
+async function liveRun(requestMerge, check, deps = {}, extra = { ci_wait_first_s: 90, ci_poll_s: 60 }) {
+  let attempted = false; let after = 0;
+  const seq = Array.isArray(requestMerge) ? [...requestMerge] : [requestMerge];
+  const w = await world({ requestMerge: () => {
+    if (attempted) after += 1;
+    const out = seq.length > 1 ? seq.shift() : seq[0];
+    if ((out && typeof out === 'object' && (out.merge !== undefined || out.error?.code === 'merge_unconfirmed'))) attempted = true;
+    return out;
+  } }, 'demo-task', extra);
+  const waits = [];
+  try {
+    const r = await w.run({ sleep: async (ms) => { waits.push(ms); }, ...deps });
+    assert.equal(after, 0, 'requestMerge was called again after a merge attempt');
+    await check(r, w, waits);
+  } finally { await w.done(); }
+}
+
+test('T11 live: pending, pending, then merged -> 3 decisions, polled like dry run, exit 0 outcome merged, endRun ok, LIVE MERGE first', async () => {
+  await liveRun([livePending, livePending, liveMerged], (r, w, waits) => {
+    assert.equal(r.exit, EXIT.OK, JSON.stringify(r.report.stop));
+    assert.equal(r.outcome, 'merged');
+    assert.equal(w.gw.count('requestMerge'), 3);
+    assert.equal(r.report.decisions.length, 3);
+    assert.deepEqual(r.report.decisions.map((d) => d.mode), ['live', 'live', 'live']);
+    assert.deepEqual(r.report.merge, { merged: true, pr: 7, merge_commit_sha: MSHA, prev_main_sha: PREV });
+    assert.equal(w.gw.calls.at(-1).method, 'endRun');
+    assert.equal(w.gw.calls.at(-1).params.outcome, 'ok');
+    assert.equal(waits.filter((ms) => ms === 90000).length, 1, 'one ci_wait_first_s wait before the first decision');
+    assert.equal(waits.filter((ms) => ms === 60000).length, 2, 'two ci_poll_s waits between the three decisions');
+    const text = readFileSync(r.files.text, 'utf8');
+    assert.equal(text.split('\n')[0], `LIVE MERGE: PR 7 merged as ${MSHA} (main before ${PREV})`);
+    assert.ok(!text.includes('LIVE MODE SEEN'));
+  });
+});
+
+test('T11b live: merged on the first decision -> one requestMerge, exit 0; a recorded result (already_recorded) counts the same', async () => {
+  await liveRun(liveMerged, (r, w) => { assert.equal(r.exit, EXIT.OK); assert.equal(w.gw.count('requestMerge'), 1); });
+  await liveRun(goodDecision({ mode: 'live', merge: { merged: true, merge_commit_sha: MSHA, prev_main_sha: PREV, already_recorded: true } }), (r) => assert.equal(r.exit, EXIT.OK));
+});
+
+test('T11c live: merge_failed (GitHub refused) -> one call, exit 1, never asked again, endRun failed', async () => {
+  await liveRun(goodDecision({ mode: 'live', would_merge: true, merge: { merged: false, outcome: 'merge_failed', error: 'http_405' } }), (r, w) => {
+    assert.equal(r.exit, EXIT.FAILED);
+    assert.equal(r.report.stop.code, 'merge_failed');
+    assert.match(r.report.stop.detail, /http_405/);
+    assert.equal(w.gw.count('requestMerge'), 1);
+    assert.equal(w.gw.calls.at(-1).params.outcome, 'failed');
+    assert.ok(readFileSync(r.files.text, 'utf8').startsWith('LIVE MERGE NOT DONE: merge_failed (http_405) on PR 1'));
+  });
+});
+
+test('T11d merge_unconfirmed -> exit 5, merge report needed, no endRun, requestMerge is the last gateway call', async () => {
+  await liveRun([livePending, { error: { code: 'merge_unconfirmed', message: 'sent but not confirmed' } }], (r, w) => {
+    assert.equal(r.exit, EXIT.UNKNOWN);
+    assert.equal(r.report.stop.code, 'merge_unconfirmed');
+    assert.equal(r.report.needs_merge_report, true);
+    assert.equal(w.gw.count('endRun'), 0);
+    assert.equal(w.gw.methods().at(-1), 'requestMerge');
+    assert.equal(w.gw.count('requestMerge'), 2);
+    const text = readFileSync(r.files.text, 'utf8');
+    assert.ok(text.startsWith('LIVE MERGE NOT DONE: merge_unconfirmed'));
+    assert.match(text, /agent merge:report/);
+  });
+});
+
+test('T11e the gateway drops the connection on a live requestMerge after two pending answers -> exit 5, no further call', async () => {
+  await liveRun([livePending, livePending, 'close'], (r, w) => {
+    assert.equal(r.exit, EXIT.UNKNOWN);
+    assert.equal(r.report.needs_merge_report, true);
+    assert.equal(w.gw.count('requestMerge'), 3);
+    assert.equal(w.gw.methods().at(-1), 'requestMerge');
+  });
+});
+
+test('T11f an eligible live decision without a merge result, or a merge answer of unknown shape -> exit 5, nothing more sent', async () => {
+  for (const bad of [goodDecision({ mode: 'live', would_merge: true }), goodDecision({ mode: 'live', merge: { merged: 'maybe' } }), goodDecision({ mode: 'live', merge: { merged: true } }), goodDecision({ mode: 'live', merge: null })]) {
+    await liveRun(bad, (r, w) => {
+      assert.equal(r.exit, EXIT.UNKNOWN, JSON.stringify(bad.merge));
+      assert.equal(r.report.stop.code, 'merge_outcome_unclear');
+      assert.equal(w.gw.count('requestMerge'), 1);
+      assert.equal(w.gw.count('endRun'), 0);
+    });
+  }
+});
+
+test('T11g busy and decision_changed (no merge call made) are asked again within the six decisions', async () => {
+  await liveRun([{ error: { code: 'busy', message: 'another merge' } }, { error: { code: 'decision_changed', message: 'facts moved' } }, liveMerged], (r, w) => {
+    assert.equal(r.exit, EXIT.OK);
+    assert.equal(w.gw.count('requestMerge'), 3);
+    assert.equal(r.report.notes.filter((n) => /no merge call was made/.test(n)).length, 2);
+  });
+  await liveRun({ error: { code: 'busy', message: 'another merge' } }, (r, w) => {
+    assert.equal(r.exit, EXIT.FAILED);
+    assert.equal(r.report.stop.code, 'ci_timeout');
+    assert.equal(r.report.stop.detail, 'the merge decision did not settle in time');
+    assert.equal(w.gw.count('requestMerge'), 6);
+  });
+});
+
+test('T11h already_merged mid-run -> one call, exit 1, the note names merge:report', async () => {
+  await liveRun({ error: { code: 'already_merged', message: 'the pull request is already merged or closed; no merge call was made' } }, (r, w) => {
+    assert.equal(r.exit, EXIT.FAILED);
+    assert.equal(r.report.stop.code, 'already_merged');
+    assert.ok(r.report.notes.some((n) => /merge:report/.test(n)));
+    assert.equal(w.gw.count('requestMerge'), 1);
+    assert.equal(w.gw.calls.at(-1).params.outcome, 'failed');
+  });
+});
+
+test('T11i live: pending six times -> ci_timeout after exactly 6 calls; a non-pending failure stops after one', async () => {
+  await liveRun(livePending, (r, w) => { assert.equal(r.exit, EXIT.FAILED); assert.equal(r.report.stop.code, 'ci_timeout'); assert.equal(w.gw.count('requestMerge'), 6); });
+  await liveRun(decisionWith({ locked_paths: 'locked: src/gateway/merge.js' }, { mode: 'live' }), (r, w) => {
+    assert.equal(r.exit, EXIT.FAILED); assert.equal(r.report.stop.code, 'not_eligible'); assert.equal(w.gw.count('requestMerge'), 1);
+  });
+});
+
+test('T11j merge_hold and daily_cap_reached in live mode stay exit 3 after pending answers', async () => {
+  await liveRun([livePending, { error: { code: 'merge_hold', message: 'hold' } }], (r, w) => { assert.equal(r.exit, EXIT.BLOCKED); assert.equal(r.report.hold, true); assert.equal(w.gw.count('requestMerge'), 2); });
+  await liveRun([livePending, { error: { code: 'daily_cap_reached', message: 'cap' } }], (r) => assert.equal(r.exit, EXIT.BLOCKED));
 });
 
 test('T12 CI pending: at most 6 requestMerge calls then ci_timeout; a non-CI failure stops after one', async () => {

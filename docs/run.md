@@ -37,7 +37,8 @@ Steps, in order: lock, load task, find the gateway (discovery file and `ping`), 
 - The builder talks to the model only through the gateway `modelCall` verb. It has `read_file`, `write_file` and `list_dir`. The gateway does not pass native tool definitions to the provider, so the model asks for a tool with one JSON object in its reply, and a plain-text reply ends the build.
 - `pushBranch`, `openPullRequest`, `requestReview` and `requestMerge` are never retried after a transport error. `modelCall` is retried once with the same request id.
 - `requestReview` is called at most twice, and the second time only after the overseer was unavailable or rate limited. An approve or a block is never asked again.
-- The merge decision is repeated only while the sole problem is that the required checks have not finished, at most 6 calls.
+- The merge decision is repeated only while the sole problem is that the required checks have not finished (or the pull request lookup lagged), at most 6 calls: the first after `ci_wait_first_s` (90 s), then every `ci_poll_s` (60 s). A `busy` or `decision_changed` refusal (no merge call was made) is asked again within the same 6.
+- Live mode is polled the same way. When the gateway's live decision is eligible it makes its one merge attempt, and the answer carries the result. After any answer with a merge result, or a `merge_unconfirmed` refusal, the loop never asks again. A confirmed merge ends the run with outcome `merged` and exit 0; a refused merge call (`merge_failed`) with exit 1; an unconfirmed or unclear one with exit 5 and nothing more sent. The gateway refuses a second merge of a run on its own as well.
 
 Timings, the provider and the model are in `src/run/config.js` and can be overridden by a JSON file named in `AGENT_RUN_CONFIG`.
 
@@ -62,17 +63,17 @@ The docs-search manifests and registry entries in `config/capabilities/` and `co
 
 | Code | Meaning |
 |---|---|
-| 0 | the final decision is eligible with all eight checks ok |
-| 1 | failed (build, scope check, review error, a failing check, CI timeout) |
+| 0 | the final decision is eligible with all eight checks ok (dry run), or the live merge is confirmed (outcome `merged`) |
+| 1 | failed (build, scope check, review error, a failing check, CI timeout, a refused merge call, the pull request already merged or closed) |
 | 2 | refused before or at `openRun` (task rule, doctor, lock, gateway unreachable, grant not approved) |
 | 3 | blocked: the overseer blocked, a merge hold is set, or the daily cap is reached |
 | 4 | a grant limit was reached (budget, tool calls, expiry, revoked) |
-| 5 | outcome unknown or the gateway lost the run; nothing more is sent |
-| 6 | a decision reported live mode; nothing more is sent |
+| 5 | outcome unknown (a merge outcome included: `merge_unconfirmed`, an unclear merge answer, no answer to `requestMerge`) or the gateway lost the run; nothing more is sent |
+| 6 | no longer returned (until 2026-12: a decision reported live mode and the loop stopped, even after a merge) |
 
 ## Read the report
 
-Each run writes `<work root>/reports/<run_id>.json` and `.txt`. The text report starts with `LIVE MODE SEEN` when a decision reported live mode. It lists the gateway calls made, every decision (the last one is marked final), the review verdict and reasons, and what a human must do next:
+Each run writes `<work root>/reports/<run_id>.json` and `.txt`. When a live merge was attempted the text report starts with `LIVE MERGE: PR <n> merged as <sha> (main before <sha>)`, or `LIVE MERGE NOT DONE: <outcome>`, and the JSON has a `merge` object. It lists the gateway calls made, every decision (the last one is marked final), the review verdict and reasons, and what a human must do next:
 
 - An overseer block: run `agent review:clear` on the gateway side before any further review.
 - `merge_hold`: the hold is released with `agent merge:release`.

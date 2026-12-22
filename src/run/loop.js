@@ -9,9 +9,12 @@ import { checkTask, loadTask, TASK_ID } from './task.js';
 import { runBuilder } from './builder.js';
 import { writeReport } from './report.js';
 
+// LIVE (6) is no longer returned: a live run is polled like a dry run and a confirmed merge exits OK. The value stays reserved.
 export const EXIT = Object.freeze({ OK: 0, FAILED: 1, REFUSED: 2, BLOCKED: 3, GRANT_LIMIT: 4, UNKNOWN: 5, LIVE: 6 });
 const GRANT_CODES = new Set(['budget', 'tool_calls', 'grant_expired', 'grant_revoked']);
 const LOST_CODES = new Set(['run_not_open', 'request_outcome_unknown']);
+// requestMerge refusals made before any merge call: the decision is asked again, within ci_max_decisions.
+const MERGE_RETRY = new Set(['busy', 'decision_changed']);
 const NO_RETRY_REVIEW = new Set(['overseer_cap_reached', 'same_vendor', 'runner_vendor_unknown', 'no_price', 'overseer_not_configured', 'credential']);
 const CI_PENDING = /^(not_completed:|required_check_missing_or_not_successful:)/;
 // A pull request lookup that failed or came back empty is retried like pending CI: `no_open_pr` and the `pulls_*` / `pr_*` GitHub errors
@@ -73,7 +76,7 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
   const send = deps.request ?? gatewayRequest;
   const redact = deps.redact ?? makeRedactor(deps.secret ?? null);
   const startedMs = now();
-  const rep = { run_id: null, task_id: null, outcome: 'refused', exit: EXIT.REFUSED, started_at: new Date(startedMs).toISOString(), ended_at: null, goal_sha256: null, base_sha: null, head_sha: null, live_mode_seen: false, calls: [], decisions: [], final_decision: null, review: null, stop: null, notes: [], journal_errors: 0 };
+  const rep = { run_id: null, task_id: null, outcome: 'refused', exit: EXIT.REFUSED, started_at: new Date(startedMs).toISOString(), ended_at: null, goal_sha256: null, base_sha: null, head_sha: null, calls: [], decisions: [], final_decision: null, review: null, stop: null, notes: [], journal_errors: 0 };
   const paths = [config.workdir_root, config.socket_dir, process.cwd(), process.env.HOME].filter(Boolean);
   const finishReport = () => {
     rep.ended_at = new Date(now()).toISOString();
@@ -159,17 +162,17 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
     };
     const attempt = (tried, outcome, reason) => journal({ kind: 'attempt', tried: String(tried).slice(0, 200), outcome, reason: String(reason || outcome).slice(0, 300) });
     const issue = (category, severity, description, suggested_fix, issue_kind) => journal({ kind: 'issue', category, description, severity, suggested_fix, ...(issue_kind ? { issue_kind } : {}) });
-    await journal({ kind: 'reservation', doubt: 'The model may fail to finish, write outside its one file, or be blocked by the overseer.', action_taken: 'The run is limited to one scratch file and stops at a recorded merge decision in dry run.' });
+    await journal({ kind: 'reservation', doubt: 'The model may fail to finish, write outside its one file, or be blocked by the overseer.', action_taken: 'The run is limited to one scratch file and stops at a recorded merge decision in dry run, or after one merge attempt in live mode.' });
 
     const end = async (exit, outcome, stop, { endOutcome } = {}) => {
       if (!gone) {
-        await attempt(`run ${outcome}`, endOutcome === 'ok' ? 'ok' : endOutcome, stop ? `${stop.code}: ${stop.detail}` : 'eligible decision');
+        await attempt(`run ${outcome}`, endOutcome === 'ok' ? 'ok' : endOutcome, stop ? `${stop.code}: ${stop.detail}` : rep.merge?.merged ? `merged as ${rep.merge.merge_commit_sha}` : 'eligible decision');
         const e = await call('endRun', { run_id: runId, outcome: endOutcome });
         if (!e.ok) rep.notes.push(`endRun did not complete: ${e.error?.code ?? 'transport'}`);
       }
       return result(exit, outcome, stop);
     };
-    // Stops after which nothing more is sent: the outcome is unknown, the gateway is gone, or live mode was seen.
+    // Stops after which nothing more is sent: the outcome is unknown (a merge outcome included) or the gateway is gone.
     const unknown = (at, extra = {}) => { gone = true; rep.unknown_at = at; if (extra.merge_report) rep.needs_merge_report = true; return result(EXIT.UNKNOWN, 'failed', { code: extra.code ?? 'outcome_unknown', detail: extra.detail ?? `outcome unknown at ${at}` }); };
     const fromError = async (step, e) => {
       const { code, message } = e;
@@ -257,32 +260,59 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
     if (verdict.verdict === 'block') { rep.needs_review_clear = true; return end(EXIT.BLOCKED, 'blocked', { code: 'overseer_block', detail: 'the overseer blocked this change' }, { endOutcome: 'blocked' }); }
     await attempt('requestReview', 'ok', 'overseer approved');
 
-    // 13. requestMerge, the decision
+    // 13. requestMerge, the decision. Dry run and live mode are polled the same way. In live mode the gateway follows an eligible
+    // decision with its one merge attempt; after any answer that carries a merge result, or an unconfirmed attempt, the loop never
+    // asks again. The gateway refuses a second merge of a run on its own as well (recorded result, already_merged, unknown-outcome block).
     await sleep(config.ci_wait_first_s * 1000);
+    const SHA40 = /^[0-9a-f]{40}$/;
+    const unclearMerge = (code, detail) => { gone = true; rep.needs_merge_report = true; return result(EXIT.UNKNOWN, 'failed', { code, detail }); };
     for (let k = 1; k <= config.ci_max_decisions; k += 1) {
       const r = await call('requestMerge', { run_id: runId }, config.merge_timeout_ms);
       if (r.transport) return unknown('requestMerge', { merge_report: true });
+      let failing = [];
       if (!r.ok) {
         const { code, message } = r.error;
         if (code === 'merge_hold') { rep.hold = true; return end(EXIT.BLOCKED, 'blocked', { code, detail: 'a merge hold is set on the gateway' }, { endOutcome: 'blocked' }); }
         if (code === 'daily_cap_reached') return end(EXIT.BLOCKED, 'blocked', { code, detail: 'the daily merge cap is reached' }, { endOutcome: 'blocked' });
-        return fromError('requestMerge', { code, message });
+        if (code === 'merge_unconfirmed') {
+          rep.merge = { merged: false, outcome: 'merge_unconfirmed' };
+          return unclearMerge(code, 'requestMerge: the merge call was sent but its result could not be confirmed; the gateway set merge.hold');
+        }
+        if (code === 'already_merged') {
+          rep.notes.push('The pull request was already merged or closed when the gateway checked it; this run made no merge call. Check agent merge:report and the pull request.');
+          return end(EXIT.FAILED, 'failed', { code, detail: `requestMerge: ${message}` }, { endOutcome: 'failed' });
+        }
+        if (!MERGE_RETRY.has(code)) return fromError('requestMerge', { code, message });
+        rep.notes.push(`requestMerge ${k}: ${code} (no merge call was made); asked again`);
+      } else {
+        const d = r.result ?? {};
+        const checks = Array.isArray(d.checks) ? d.checks : [];
+        failing = checks.filter((c) => c && c.ok !== true);
+        rep.decisions.push({ mode: typeof d.mode === 'string' ? d.mode : 'unknown', eligible: d.eligible === true, would_merge: d.would_merge === true, failing: failing.map((c) => String(c.name)), failing_detail: failingDetails(failing) });
+        rep.final_decision = rep.decisions.length - 1;
+        const prNo = Number.isSafeInteger(d.pr?.number) ? d.pr.number : null;
+        if (d.merge !== undefined) {
+          const m = d.merge;
+          if (m && m.merged === true && SHA40.test(String(m.merge_commit_sha))) {
+            rep.merge = { merged: true, pr: prNo, merge_commit_sha: m.merge_commit_sha, prev_main_sha: SHA40.test(String(m.prev_main_sha)) ? m.prev_main_sha : null };
+            return end(EXIT.OK, 'merged', null, { endOutcome: 'ok' });
+          }
+          if (m && m.merged === false && m.outcome === 'merge_failed') {
+            const error = String(m.error ?? 'unknown').replace(/[^A-Za-z0-9_.-]/g, '?').slice(0, 40);
+            rep.merge = { merged: false, pr: prNo, outcome: 'merge_failed', error };
+            return end(EXIT.FAILED, 'failed', { code: 'merge_failed', detail: `the merge call was refused: ${error}` }, { endOutcome: 'failed' });
+          }
+          rep.merge = { merged: false, pr: prNo, outcome: 'merge_outcome_unclear' };
+          return unclearMerge('merge_outcome_unclear', 'the merge answer had an unexpected shape');
+        }
+        if (d.mode === 'live' && d.eligible === true) {
+          rep.merge = { merged: false, pr: prNo, outcome: 'merge_outcome_unclear' };
+          return unclearMerge('merge_outcome_unclear', 'an eligible live decision came back without a merge result');
+        }
+        if (d.mode !== 'live' && d.eligible === true && checks.length === 8 && failing.length === 0) return end(EXIT.OK, 'ok', null, { endOutcome: 'ok' });
+        if (!decisionPending(failing)) return end(EXIT.FAILED, 'failed', { code: 'not_eligible', detail: `failing checks: ${failing.map((c) => c.name).join(', ') || 'none'}` }, { endOutcome: 'failed' });
       }
-      const d = r.result ?? {};
-      const checks = Array.isArray(d.checks) ? d.checks : [];
-      const failing = checks.filter((c) => c && c.ok !== true);
-      rep.decisions.push({ mode: typeof d.mode === 'string' ? d.mode : 'unknown', eligible: d.eligible === true, would_merge: d.would_merge === true, failing: failing.map((c) => String(c.name)), failing_detail: failingDetails(failing) });
-      rep.final_decision = rep.decisions.length - 1;
-      if (d.mode === 'live' || d.merge !== undefined) {
-        gone = true; rep.live_mode_seen = true;
-        const unclear = d.merge && d.merge.merged === false && (d.merge.unknown === true || d.merge.outcome === 'unknown');
-        if (unclear) rep.needs_merge_report = true;
-        return result(unclear ? EXIT.UNKNOWN : EXIT.LIVE, 'failed', { code: 'live_mode_seen', detail: 'a decision reported live mode; the loop stopped' });
-      }
-      if (d.eligible === true && checks.length === 8 && failing.length === 0) return end(EXIT.OK, 'ok', null, { endOutcome: 'ok' });
-      const pending = decisionPending(failing);
-      if (!pending) return end(EXIT.FAILED, 'failed', { code: 'not_eligible', detail: `failing checks: ${failing.map((c) => c.name).join(', ') || 'none'}` }, { endOutcome: 'failed' });
-      if (k === config.ci_max_decisions) return end(EXIT.FAILED, 'failed', { code: 'ci_timeout', detail: failing.some((c) => c.name === 'pr') ? 'the pull request lookup did not succeed in time' : 'the required checks did not finish in time' }, { endOutcome: 'failed' });
+      if (k === config.ci_max_decisions) return end(EXIT.FAILED, 'failed', { code: 'ci_timeout', detail: failing.some((c) => c.name === 'pr') ? 'the pull request lookup did not succeed in time' : failing.length ? 'the required checks did not finish in time' : 'the merge decision did not settle in time' }, { endOutcome: 'failed' });
       await sleep(config.ci_poll_s * 1000);
     }
     return end(EXIT.FAILED, 'failed', { code: 'ci_timeout', detail: 'no decision' }, { endOutcome: 'failed' });
