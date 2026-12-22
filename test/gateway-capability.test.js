@@ -279,7 +279,7 @@ test('busy retries: served after 3 refusals; the call succeeds and an alert line
 
 // ---- the per-capability counter ----
 
-test('max_calls is task-wide: two calls in one run and a third in another run of the same grant is capability_calls_exhausted', async () => {
+test('one run per grant: after a run used two calls, a second openRun on the same grant is grant_used, so max_calls cannot be stretched by a new run', async () => {
   const env = await setup();
   try {
     const grant = v2Grant();
@@ -287,13 +287,12 @@ test('max_calls is task-wide: two calls in one run and a third in another run of
     assert.equal((await call(env.api, id1)).ok, true);
     assert.equal((await call(env.api, id1)).ok, true);
     assert.equal((await env.api.handle({ id: 2, method: 'endRun', params: { run_id: id1, outcome: 'ok' } })).ok, true);
-    const id2 = await openRun(env, grant);
     const before = env.ledgerText();
-    const r = await call(env.api, id2);
-    assert.equal(r.error.code, 'capability_calls_exhausted');
+    const r = await env.api.handle({ id: 3, method: 'openRun', params: { run_id: 'run-second-of-grant', grant } });
+    assert.equal(r.ok, false);
+    assert.equal(r.error.code, 'grant_used');
     assert.equal(env.server.calls(), 2);
     assert.equal(env.ledgerText(), before);
-    assert.deepEqual(env.runLines(id2).filter((l) => l.type === 'capability_refused').map((l) => l.code), ['capability_calls_exhausted']);
   } finally { await env.close(); }
 });
 

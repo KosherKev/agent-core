@@ -35,6 +35,15 @@ Call `requestMerge` only after the required checks have completed. A call made w
 ## A change to an agent-read file (C3)
 A pull request that changes a path on `config/agent-context-paths.json` (`CLAUDE.md`, `AGENTS.md` or `README.md` at any depth, anything under `docs/adr/`, the root `LOG.md`) fails the `context_paths` check, so the gateway never merges it, in any mode. Read it and merge it by hand if you want it. To change the list itself, edit that file (a locked path) and restart the gateway: the list is read once at start, and a broken list stops the gateway rather than letting everything through.
 
+## Live left on (agent-core, 2026-12-22)
+Kevin's decision (BOARD B2): live stays on for `KosherKev/agent-core`, with `max_merges_per_day` 3, instead of a window opened and closed by hand
+for each run. What still stands between a run and a merge: the gateway merges only for a `requestMerge` from a run opened in this gateway
+process; `openRun` needs a grant Kevin approved with `agent grant approve` (now through `agent-task`, docs/run.md), and each approved grant is
+good for one run (`grant_used`); the grant is checked again (revoked or expired) at the decision and right before the merge call; the merge
+takes only that run's own push on `task/<task_id>`; then the eight checks, the overseer, the cap, the hold and no unknown outcome. Nothing
+merges on a timer. To stop: `agent merge:hold` (at once), or set `merge_mode` back to `dry_run` and restart. The daily ALIVE alert shows
+`merged=` and `hold=`.
+
 ## The daily cap
 `github.max_merges_per_day` (default 3) is counted per UTC day across all run logs. It counts confirmed merges, every `merge_attempt` that has no result yet (an unresolved attempt counts, conservatively), and `--merged` resolutions. A `--not-merged` resolution stops an attempt counting. The day rolls over at 00:00 UTC.
 

@@ -295,7 +295,16 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       }
       let model;
       if (p.provider !== undefined || p.model !== undefined) model = keyFor(p.provider, p.model);
-      const meter = createMeter(p.grant, { now, priceTable, model, ledger: store.meterLedger(), runId: p.run_id, ...(makeSink ? { sink: makeSink(p.run_id) } : {}) });
+      // One run per grant (Kevin, 2026-12-22 19:32): an approval is good for one run. The ledger records every run on a grant durably, so a
+      // second openRun on the same grant is refused here, before it can push or merge, also after a gateway restart. The count and the
+      // ledger's own open are done under one lock, so two openRuns cannot both pass. An unreadable ledger refuses (fail closed).
+      const meter = store.lock('open-run', () => {
+        let used;
+        try { used = store.read(p.grant).runs; } catch { throw new RequestError('ledger', 'the grant ledger cannot be read; refusing (fail closed)'); }
+        if (!Number.isSafeInteger(used)) throw new RequestError('ledger', 'the grant ledger gave no run count; refusing (fail closed)');
+        if (used > 0) throw new RequestError('grant_used', 'this grant was already used by a run (one run per grant); approve a new task to run again');
+        return createMeter(p.grant, { now, priceTable, model, ledger: store.meterLedger(), runId: p.run_id, ...(makeSink ? { sink: makeSink(p.run_id) } : {}) });
+      });
       const left = Math.max(0, Date.parse(p.grant.expires_at) - now());
       const r = { meter, reservations: new Map(), inflight: 0, grant: structuredClone(p.grant), capDrift: new Set(), pushing: false, merging: false, reviewing: false, merged: null, deadline_mono: mono() + BigInt(Number.isFinite(left) ? left : 0) * 1_000_000n };
       open.set(p.run_id, r);

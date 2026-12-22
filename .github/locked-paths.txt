@@ -33,6 +33,8 @@ test/gateway-server.test.js
 test/gateway-shutdown.test.js
 test/gateway-store.test.js
 test/gateway-tools.test.js
+test/gateway-one-run.test.js
+test/deploy-agent-task.test.js
 schemas/
 package.json
 package-lock.json

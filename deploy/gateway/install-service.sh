@@ -9,7 +9,7 @@
 # gets one), writes the allowlist /etc/agent-core/egress-allow.conf if missing (the four hosts of decision E6), writes the gateway's
 # hosts file /etc/agent-core/gateway-hosts from the allowlist, makes the ntfy topic and gateway-up ping files root-only (the watcher
 # no longer reads them), copies the unit files and the tmpfiles line, makes the socket folder, reloads systemd and enables the
-# units. It starts nothing: the proof's next step does that.
+# units, and links /usr/local/sbin/agent-task to the current install's deploy/run/agent-task.sh. It starts nothing: the proof's next step does that.
 # It writes no secrets: the ntfy topic and the two Healthchecks ping URLs are typed by hand into /etc/agent-core (see the proof).
 set -euo pipefail
 die() { echo "install-service: $*" >&2; exit 1; }
@@ -26,7 +26,7 @@ done
 [ "$TREE" != /opt/agent-core-current ] && [ "$TREE" != /opt/agent-core-node ] && [ "$TREE" != /opt/agent-core-ops ] || die "--tree must be an install, not $TREE"
 [ -d "$TREE" ] && [ ! -L "$TREE" ] || die "$TREE is not a directory"
 [ "$(stat -c %u "$TREE")" = 0 ] || die "$TREE is not root-owned"
-for f in bin/agent deploy/gateway/agent-egress.sh deploy/gateway/agent-gateway.service deploy/watch/watch.mjs deploy/watch/notify.sh deploy/egress-proxy/sni-proxy.mjs; do
+for f in bin/agent deploy/gateway/agent-egress.sh deploy/gateway/agent-gateway.service deploy/watch/watch.mjs deploy/watch/notify.sh deploy/egress-proxy/sni-proxy.mjs deploy/run/agent-task.sh; do
   [ -f "$TREE/$f" ] || die "$TREE has no $f (an install older than the VM service?)"
 done
 [ -x /opt/agent-core-node ] || die "/opt/agent-core-node is missing"
@@ -86,4 +86,7 @@ install -o root -g root -m 0644 "$G/agent-gateway.tmpfiles.conf" /etc/tmpfiles.d
 systemd-tmpfiles --create /etc/tmpfiles.d/agent-gateway.conf
 systemctl daemon-reload
 systemctl enable agent-egress.service agent-egress-proxy.service agent-gateway.service agent-egress-verify.timer agent-core-watch.service agent-core-notify.timer
+# the one-command run (specs/one-command-run-spec.md): follows /opt/agent-core-current, so a rollback rolls it back too
+ln -sfn /opt/agent-core-current/deploy/run/agent-task.sh /usr/local/sbin/agent-task.new && mv -Tf /usr/local/sbin/agent-task.new /usr/local/sbin/agent-task
+echo "install-service: /usr/local/sbin/agent-task -> $(readlink /usr/local/sbin/agent-task)"
 echo "install-service: units installed and enabled, nothing started"

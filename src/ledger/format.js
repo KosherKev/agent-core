@@ -115,6 +115,7 @@ export function summarize(st) {
     remaining_micro, calls_used: st.calls_used, max_tool_calls: st.max_tool_calls, calls_remaining: st.max_tool_calls - st.calls_used,
     capability_calls: Object.freeze(Object.fromEntries([...st.capability_calls.entries()].filter(([, n]) => n > 0).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))),
     unended_runs: [...st.runs.entries()].filter(([, r]) => !r.ended).map(([id]) => id),
+    runs: st.runs.size,
     entries: st.entries,
   });
 }
