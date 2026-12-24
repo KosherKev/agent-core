@@ -1,0 +1,73 @@
+{
+  "schema_version": "2",
+  "name": "repo-history.recent_commits",
+  "version": "1.0.0",
+  "origin": {
+    "kind": "mcp",
+    "server_id": "repo-history",
+    "source_url": "https://github.com/KosherKev/agent-core",
+    "pinned_commit": "22b9247c5c7fd8584597b2d95684d42faf8cbca5",
+    "lockfile_sha256": "5009a3d0176244ed5c4474805f2a4934a685b9744c7963201313ec3ccd1df67a",
+    "protocol_version": "2025-06-18"
+  },
+  "definition_hash": "f9393e6a6d012e166a175263dd2d1b94b93e8427f4884dc6a70da2465e378e65",
+  "tool_definition": {
+    "name": "recent_commits",
+    "description": "List commits on main, newest first (or oldest first with oldest_first): the history of the agent-core repository. Optional path_prefix keeps commits that changed a file under it; optional subject_starts_with keeps commits whose subject starts with that text (literal, case-sensitive); optional words keeps commits whose subject holds every word (literal, not case-sensitive, at most 8). Returns sha, date and subject, up to max_results.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path_prefix": {
+          "type": "string",
+          "pattern": "^(?!\\/)(?!.*\\.\\.)[A-Za-z0-9._/-]{1,200}$",
+          "maxLength": 200,
+          "description": "A repo path or folder, for example docs/ or src/run/loop.js."
+        },
+        "subject_starts_with": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "A commit matches when its subject starts with this exact text, for example Merge task."
+        },
+        "words": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Words separated by spaces; a commit matches when its subject holds every word."
+        },
+        "oldest_first": {
+          "type": "boolean",
+          "default": false,
+          "description": "List the oldest matching commits first."
+        },
+        "max_results": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 20
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  "scopes": [
+    "repo:read:history"
+  ],
+  "inputs": [],
+  "outputs": [],
+  "effect": "read",
+  "mode": "execute",
+  "risk_tier": "low",
+  "network": {
+    "egress": "none"
+  },
+  "credentials": [],
+  "execution_identity": "agentmcp-repo-history",
+  "undo": {
+    "not_applicable_read_only": true
+  }
+}

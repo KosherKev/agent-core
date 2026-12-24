@@ -36,6 +36,7 @@ test/gateway-tools.test.js
 test/gateway-one-run.test.js
 test/deploy-agent-task.test.js
 test/mcp-servers-rules.test.js
+test/mcp-repo-history.test.js
 schemas/
 package.json
 package-lock.json
@@ -71,6 +72,7 @@ test/ledger-capability.test.js
 test/capability-v2-functions.test.js
 test/capability-v2-schemas.test.js
 mcp-servers/docs-search/
+mcp-servers/repo-history/
 test/docs-search.test.js
 test/mcp-deploy.test.js
 test/capability-config.test.js
