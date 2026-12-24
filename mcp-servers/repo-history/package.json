@@ -1,0 +1,10 @@
+{
+  "name": "repo-history",
+  "private": true,
+  "type": "module",
+  "main": "server.mjs",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {}
+}
