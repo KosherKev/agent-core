@@ -1,0 +1,11 @@
+{
+  "name": "repo-history",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Read-only MCP server over agent-core's commit history (N5). No dependencies.",
+  "main": "server.mjs",
+  "engines": {
+    "node": ">=22"
+  }
+}
