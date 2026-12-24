@@ -32,7 +32,7 @@ function world({ uid = '0', gwActive = true, state = 'mode=live live_repos=Koshe
   sh('runuser', `[ "$1" = -u ] && [ "$3" = -- ] || exit 90\nu="$2"; shift 3\necho "runuser $u $*" >>"${log}"\nexec "$@"`);
   // install: log, drop -o/-g (the test is not always root)
   sh('install', `echo "install $*" >>"${log}"\na=(); while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2 ;; *) a+=("$1"); shift ;; esac; done\nexec /usr/bin/install "\${a[@]}"`);
-  sh('git', `echo "git $*" >>"${log}"\ncase "$*" in *" ls-tree "*) awk -F'\\t' -v p="\${@: -1}" '$2==p' "${join(d, 'tree')}" ;; *"init -q --bare "*) mkdir -p "\${@: -1}" ;; *"bundle create -q "*) : >"\${@: -2:1}" ;; *"rev-parse"*) echo ${MAIN} ;; esac\nexit 0`);
+  sh('git', `echo "git $*" >>"${log}"\ncase "$*" in *" ls-tree "*) awk -F'\\t' -v p="\${@: -1}" '$2==p' "${join(d, 'tree')}" ;; *"init -q --bare "*) mkdir -p "\${@: -1}" ;; *"bundle create -q "*) : >"\${@: -2:1}" ;; *"rev-parse"*) echo ${MAIN} ;; *" log --no-color "*) printf 'commit %s 2026-12-05 Merge task x\\nM\\tdocs/a.md\\n' ${MAIN} ;; esac\nexit 0`);
   // the fake install: src/run is the real one (makeTask), src/gateway answers the state read, bin/agent logs its arguments
   symlinkSync(join(repo, 'src', 'run'), join(I, 'src', 'run'));
   writeFileSync(join(I, 'src', 'gateway', 'config.js'), `export const loadConfig = () => (${JSON.stringify(stateError === 'config')} ? { valid: false } : { valid: true, config: { github: {}, runs_dir: '.', home: '.' } });\n`);
@@ -40,13 +40,13 @@ function world({ uid = '0', gwActive = true, state = 'mode=live live_repos=Koshe
   writeFileSync(join(I, 'bin', 'agent'), `const fs = require('fs'); const a = process.argv.slice(2); fs.appendFileSync(${JSON.stringify(log)}, 'agent ' + a.join(' ') + '\\n');
 if (a[0] === 'grant') process.exit(${approve});
 if (a[0] === 'run') { console.log('agent run: merged (exit ${runExit})'); console.log('report: ${join(d, 'report.txt')}'); process.exit(${runExit}); }\n`);
-  writeFileSync(join(d, 'report.txt'), 'LIVE MERGE: PR 9 merged as abc\noutcome: merged  exit: 0\nchanged: M docs/merge-runbook.md\nnoise line\n');
+  writeFileSync(join(d, 'report.txt'), 'LIVE MERGE: PR 9 merged as abc\noutcome: merged  exit: 0\nchanged: M docs/merge-runbook.md\nhand merge: PR 9 passed every check but the tier\nrequest: repo-history: needs git log\nnoise line\n');
   // as on the VM: the runner clones from its own origin.git (proof/step3-real-run/run-config.json); repo stays the default github.com/KosherKev/agent-core
   writeFileSync(join(R, 'run-config.json'), `${JSON.stringify(runConfig ? runConfig(R) : { clone_url: join(R, 'origin.git') })}\n`);
   // the state line the script parses comes from its own node snippet; a stub node prints the scripted line for that one call
   const realNode = process.execPath;
   sh('node', `if [ "$1" = --input-type=module ] && [[ "$3" == *mergelog.js* ]]; then ${stateError === 'merge' ? 'echo error=merge_records' : `echo "${state}"`}; exit 0; fi\nexec "${realNode}" "$@"`);
-  const env = { PATH: `${bin}:/usr/bin:/bin`, AGENT_TASK_INSTALL: I, AGENT_TASK_NODE: join(bin, 'node'), AGENT_TASK_HOME: H, AGENT_TASK_RUNNER_ROOT: R, AGENT_TASK_STATE: S, HOME: d };
+  const env = { PATH: `${bin}:/usr/bin:/bin`, AGENT_TASK_HISTORY_DIR: join(d, 'history'), AGENT_TASK_INSTALL: I, AGENT_TASK_NODE: join(bin, 'node'), AGENT_TASK_HOME: H, AGENT_TASK_RUNNER_ROOT: R, AGENT_TASK_STATE: S, HOME: d };
   return { d, I, R, S, log, env, lines: () => readFileSync(log, 'utf8').split('\n').filter(Boolean) };
 }
 const q = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -205,4 +205,37 @@ test('agent-task --path refusals: bad characters and more than 10 before anythin
     assert.ok(!w.lines().some((l) => /bin\/agent grant/.test(l)), `${re}: no approval`);
     assert.ok(!existsSync(join(w.R, 'tasks', 'tk-x')), `${re}: no task folder`);
   }
+});
+
+test('agent-task --hand-merge: a new path may be missing on main; the grant takes tier high; it needs a --path; the summary shows request and hand merge lines', () => {
+  const w = world();
+  const r = runTty(w, ['--id', 'build-one', '--hand-merge', '--path', 'mcp-servers/repo-history/', '--path', 'test/mcp-repo-history.test.js', GOAL]);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /--path mcp-servers\/repo-history\/ is new \(not on main\)/);
+  const g = JSON.parse(readFileSync(join(w.S, 'tasks', 'build-one', 'grant.json'), 'utf8'));
+  assert.deepEqual(g.scope.paths, ['mcp-servers/repo-history/', 'test/mcp-repo-history.test.js']); assert.deepEqual(g.allowed_risk_tiers, ['medium', 'high']);
+  assert.match(r.out, /^hand merge: PR 9/m); assert.match(r.out, /^request: repo-history: needs git log/m);
+  // without the flag the same paths stop before a task exists
+  const w2 = world(); const r2 = runTty(w2, ['--id', 'build-two', '--path', 'mcp-servers/repo-history/', GOAL]);
+  assert.notEqual(r2.code, 0); assert.match(r2.out, /--path mcp-servers\/repo-history\/ is not on main/);
+  const w3 = world(); const r3 = runTty(w3, ['--id', 'build-three', '--hand-merge', '--path', 'docs/merge-runbook.md', GOAL]);
+  assert.notEqual(r3.code, 0); assert.match(r3.out, /hand_merge_unneeded/); assert.ok(!existsSync(join(w3.R, 'tasks', 'build-three')));
+  const w4 = world(); const r4 = runTty(w4, ['--hand-merge', GOAL]);
+  assert.notEqual(r4.code, 0); assert.match(r4.out, /--hand-merge needs at least one --path/); assert.ok(!w4.lines().some((l) => /^git /.test(l)));
+});
+
+test('agent-task writes the history export for repo-history only when its folder exists, root-made, after the fetch', () => {
+  const w = world();
+  assert.equal(runTty(w, ['--id', 'no-hist', GOAL]).code, 0);
+  assert.ok(!existsSync(join(w.d, 'history')), 'no folder, nothing written');
+  const w2 = world(); mkdirSync(join(w2.d, 'history'));
+  const r = runTty(w2, ['--id', 'with-hist', GOAL]);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(readFileSync(join(w2.d, 'history', 'history.txt'), 'utf8'), `commit ${MAIN} 2026-12-05 Merge task x\nM\tdocs/a.md\n`);
+  assert.match(r.out, /history: .*history\.txt \(1 commits\)/);
+  const L = w2.lines();
+  assert.ok(L.findIndex((l) => /fetch -q --no-tags/.test(l)) < L.findIndex((l) => /log --no-color --diff-merges=first-parent/.test(l)), 'after the fetch');
+  // a symlinked folder is never written through
+  const w3 = world(); mkdirSync(join(w3.d, 'elsewhere')); symlinkSync(join(w3.d, 'elsewhere'), join(w3.d, 'history'));
+  assert.equal(runTty(w3, ['--id', 'link-hist', GOAL]).code, 0); assert.ok(!existsSync(join(w3.d, 'elsewhere', 'history.txt')));
 });
