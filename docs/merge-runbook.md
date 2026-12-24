@@ -11,7 +11,7 @@ For Kevin. Everything here is a hand step on the gateway machine, as the gateway
 1. Preconditions: `github.merge_mode: "live"`, `github.live_repos: ["owner/repo"]`, a GitHub token with Contents: write (and PR write, Checks read) in `credentials.json`, a complete `overseer` section with `runner_vendors`, a price entry for the overseer model in the locked `config/prices.json`, and the risk table. The gateway refuses to start and names what is missing.
 2. The repo's ruleset is GitHub's second layer (strict, required checks `tests` and `protect-locked-paths`, merge commit only, no bypass for the bot). The gateway does not depend on it.
 3. Optional: `github.max_merges_per_day` (1 to 20, default 3).
-4. Start with the sandbox repo. Add `KosherKev/agent-core` only after the go-live bar.
+4. Start with the sandbox repo. `KosherKev/agent-core` has been live since 2026-12-22 with a daily cap of 3. Every merge requires a grant approved for that task (one run per grant).
 5. `agent status` shows `merge live_repos`, today's count against the cap and the hold state.
 
 ## An unknown outcome (what to do, step by step)
