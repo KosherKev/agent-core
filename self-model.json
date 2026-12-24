@@ -284,6 +284,10 @@
       "path": "src/run/report.js"
     },
     {
+      "name": "run/scope",
+      "path": "src/run/scope.js"
+    },
+    {
       "name": "run/task",
       "path": "src/run/task.js"
     },

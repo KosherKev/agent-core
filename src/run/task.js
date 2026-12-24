@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { validateTaskSpec } from '../task-spec.js';
 import { validateAnyGrant } from '../validators.js';
 import { makeRunConfig } from './config.js';
+import { checkScopeEntries, installTables, lockedEntries } from './scope.js';
 
 export const TASK_ID = /^[a-z0-9][a-z0-9-]{2,60}$/;
 export const sha256 = (s) => createHash('sha256').update(s).digest('hex');
@@ -25,8 +26,21 @@ export function checkTask(doc, config = makeRunConfig()) {
   if (!TASK_ID.test(g.task_id)) return { ok: false, reason: 'task_id_invalid: use 3 to 61 of a-z, 0-9 and "-", starting with a letter or digit' };
   if (doc.branch !== `task/${g.task_id}`) return { ok: false, reason: 'task_branch_invalid: the branch must be task/<task_id>' };
   if (!sameList(g.scope.repos, [config.gateway_repo])) return { ok: false, reason: 'task_scope_repos_invalid: the grant repos must be exactly the configured repo' };
-  if (!sameList(g.scope.paths, [scratchPath(g.task_id, config)])) return { ok: false, reason: 'task_scope_paths_invalid: the grant paths must be exactly the one scratch file' };
-  if (!sameList(g.allowed_risk_tiers, ['low'])) return { ok: false, reason: 'task_tiers_invalid: allowed_risk_tiers must be exactly ["low"]' };
+  // A scratch task (the default): exactly its own new file under the scratch folder, tier low. A scoped task (widen-runs spec): 1 to 10
+  // existing files or dir/ prefixes, checked against the installed risk table, agent-read list and locked list; its tiers are exactly the
+  // tiers its paths have, so the approve screen shows the real reach.
+  const scratch = sameList(g.scope.paths, [scratchPath(g.task_id, config)]);
+  let scope = null;
+  if (scratch) {
+    if (!sameList(g.allowed_risk_tiers, ['low'])) return { ok: false, reason: 'task_tiers_invalid: allowed_risk_tiers must be exactly ["low"]' };
+  } else {
+    let tables;
+    try { tables = installTables(); } catch (e) { return { ok: false, reason: `task_scope_tables: ${String(e.message).slice(0, 120)}` }; }
+    const sc = checkScopeEntries(g.scope.paths, { ...tables, locked: lockedEntries(), scratchDir: config.scratch_dir, ceiling: config.grant_allowed_risk_tiers });
+    if (!sc.ok) return { ok: false, reason: `task_${sc.reason}` };
+    if (!sameList(g.allowed_risk_tiers, sc.tiers)) return { ok: false, reason: `task_tiers_invalid: allowed_risk_tiers must be exactly ${JSON.stringify(sc.tiers)} for these paths` };
+    scope = Object.freeze([...g.scope.paths]);
+  }
   // Every capability the grant lists must be one the run config lists with the same hash: the config holds the line the model is shown.
   const capabilities = [];
   for (const c of v2 ? g.capabilities : []) {
@@ -34,7 +48,7 @@ export function checkTask(doc, config = makeRunConfig()) {
     if (!known || known.definition_hash !== c.definition_hash) return { ok: false, reason: `task_capability_unknown: ${c.name} is not in the run config with this definition hash` };
     capabilities.push(Object.freeze({ name: c.name, definition_hash: c.definition_hash, max_calls: c.max_calls, line: known.line }));
   }
-  return { ok: true, task: { task_id: g.task_id, goal: doc.goal, repo: doc.repo, branch: doc.branch, grant: g, target: g.scope.paths[0], goal_sha256: sha256(doc.goal), capabilities: Object.freeze(capabilities) } };
+  return { ok: true, task: { task_id: g.task_id, goal: doc.goal, repo: doc.repo, branch: doc.branch, grant: g, kind: scratch ? 'scratch' : 'scoped', target: scratch ? g.scope.paths[0] : null, scope, goal_sha256: sha256(doc.goal), capabilities: Object.freeze(capabilities) } };
 }
 
 /** Read a task directory (task.json, and spec.txt when present, which must equal the goal byte for byte), then check it. */
@@ -55,17 +69,27 @@ export function loadTask(dir, config = makeRunConfig()) {
   return c;
 }
 
-/** Write task.json, grant.json and spec.txt for a task id and a goal. The owner runs this, then approves grant.json with spec.txt. */
-export function makeTask({ task_id, goal, dir, config = makeRunConfig(), now = () => Date.now() }) {
+/** The tiers a scoped task's paths have (checkTask then requires exactly these). Throws with the refusal when a path is not allowed. */
+function scopeTiers(paths, config) {
+  const sc = checkScopeEntries(paths, { ...installTables(), locked: lockedEntries(), scratchDir: config.scratch_dir, ceiling: config.grant_allowed_risk_tiers });
+  if (!sc.ok) throw new Error(`makeTask: ${sc.reason}`);
+  return sc.tiers;
+}
+
+/**
+ * Write task.json, grant.json and spec.txt for a task id and a goal. The owner runs this, then approves grant.json with spec.txt.
+ * `paths` null (the default) makes a scratch task; a list makes a scoped task over those paths (widen-runs spec).
+ */
+export function makeTask({ task_id, goal, dir, config = makeRunConfig(), now = () => Date.now(), paths = null }) {
   if (typeof goal !== 'string' || !/\S/.test(goal)) throw new Error('makeTask: goal must be non-empty text');
   // A v2 grant only when the run config lists capabilities; every other task keeps the v1 grant it always had.
   const caps = config.capabilities.map((c) => ({ name: c.name, definition_hash: c.definition_hash, max_calls: c.max_calls }));
   const grant = {
     schema_version: caps.length ? '2' : '1', task_id,
-    scope: { repos: [config.gateway_repo], paths: [scratchPath(task_id, config)] },
+    scope: { repos: [config.gateway_repo], paths: paths === null ? [scratchPath(task_id, config)] : [...paths] },
     budget: { max_usd: config.grant_max_usd, max_tool_calls: config.grant_max_tool_calls },
     expires_at: new Date(now() + config.grant_expires_hours * 3600 * 1000).toISOString(),
-    allowed_risk_tiers: [...config.grant_allowed_risk_tiers],
+    allowed_risk_tiers: paths === null ? ['low'] : scopeTiers(paths, config),
     ...(caps.length ? { capabilities: caps } : {}),
   };
   const doc = { schema_version: '1', goal, repo: config.repo, branch: `task/${task_id}`, grant };

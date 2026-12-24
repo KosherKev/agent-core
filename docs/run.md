@@ -1,22 +1,29 @@
 # The agent run loop
 
-`src/run/` is the runner side of `agent run`. One task with one pre-approved grant goes in. A gateway-backed builder edits one scratch file. The loop then pushes a branch, opens a pull request, gets one overseer review, asks the gateway for a merge decision and writes a report. While the gateway is in `dry_run`, the run ends at a recorded decision. The loop never merges, never talks to GitHub and never holds a key: every privileged step is a gateway socket verb.
+`src/run/` is the runner side of `agent run`. One task with one pre-approved grant goes in. A gateway-backed builder adds one scratch file, or edits and adds files inside a path scope. The loop then pushes a branch, opens a pull request, gets one overseer review, asks the gateway for a merge decision and writes a report. While the gateway is in `dry_run`, the run ends at a recorded decision. The loop never merges, never talks to GitHub and never holds a key: every privileged step is a gateway socket verb.
 
 Status: `agent run <task directory>` is wired to this loop. `bin/agent` loads `src/run/` for the run command only, so the gateway process never loads it. The command is gated by a full doctor pass with no way around it, and doctor check (f) passes for the runner only as root on macOS, so on the always-on Mac the command is refused until that is fixed by a separate change.
 
 ## What a run may change
 
-One new file per task: `docs/agent-scratch/<task_id>.txt`. The grant's `scope.paths` lists exactly that path. The path is under `docs/` so it is risk tier low, and it ends in `.txt` because recall indexes only `LOG.md` and `docs/**/*.md`, so no agent loads it as context. `test/knowledge-scratch-pin.test.js` fails if recall ever indexes it. The builder cannot read any other task's scratch file.
+A task is one of two kinds.
+
+- **Scratch task** (the default, no `--path`): one new file, `docs/agent-scratch/<task_id>.txt`. The grant's `scope.paths` lists exactly that path. The path is under `docs/` so it is risk tier low, and it ends in `.txt` because recall indexes only `LOG.md` and `docs/**/*.md`, so no agent loads it as context. `test/knowledge-scratch-pin.test.js` fails if recall ever indexes it. The builder cannot read any other task's scratch file.
+- **Scoped task** (`--path`, specs/widen-runs-spec.md): the grant's `scope.paths` lists 1 to 10 entries, each a file (`docs/merge-runbook.md`) or a directory prefix ending in `/` (`src/knowledge/`). The builder may change existing files and add new ones under them, and nothing else. The gateway's push check uses the same entries with the same segment matching, so `docs/` never covers `docsx/`.
+
+Entries are refused, before any task file is written, when they are malformed (only `A-Z a-z 0-9 . _ - /`, no `.` or `..` segment, at most 200 characters, not the repo root), listed twice, locked (`.github/locked-paths.txt` or the always-locked list, or a parent of a locked path), agent-read (`config/agent-context-paths.json`: CLAUDE.md, AGENTS.md, README.md at any depth, `docs/adr/`, LOG.md), under the scratch folder, or above risk tier medium (`config/risk-tiers.json`; a directory takes the highest tier of any rule under it). The grant's `allowed_risk_tiers` is the set of tiers its entries resolve to, so the approve screen shows them; the run config's `grant_allowed_risk_tiers` (default `["low","medium"]`) is the ceiling.
+
+The pre-push check for a scoped task refuses, with nothing pushed: no change at all, more than 10 changed files, a diff over 100,000 bytes, a delete, rename or type change, a symlink or other non-regular file, a binary file, a path outside the scope, a locked path, or a path under the scratch folder. Changed `.js`, `.mjs` and `.cjs` files must parse (`node --check` on a temporary copy whose extension says how to parse it: `.js` follows the nearest `package.json` `type`) and changed `.json` files must be valid JSON. A failed parse check goes back to the model once; a second failure ends the run with exit 1 and nothing pushed. The code is parsed, never run. CI's `tests` check and the overseer still gate the merge.
 
 ## One command (agent-task)
 
-On the VM, the whole run is one root command: `agent-task "<goal>"` (or `agent-task --id <task-id> "<goal>"`). From the Mac:
+On the VM, the whole run is one root command: `agent-task "<goal>"` (or `agent-task --id <task-id> "<goal>"`). A scoped task adds one `--path` per entry, up to 10: `agent-task --path src/knowledge/scrub.js --path test/knowledge-scrub.test.js "<goal>"`. Each `--path` must be on the fetched main as what it says (a file, or a directory when it ends in `/`) before the task is made. From the Mac:
 
     caffeinate -i limactl shell mcp-proof sudo agent-task "<goal>"
 
 `deploy/run/agent-task.sh` (linked as `/usr/local/sbin/agent-task` by install-service.sh) does, in order: refuse unless root on a terminal with
 the gateway active, no merge hold, no merge with an unknown outcome and, in live mode, today's cap not used; fetch GitHub's main (the run
-config's `clone_url`) into the root-owned cache `/var/lib/agent-task/main.git` and hand it to the runner's `origin.git` as a bundle; make the
+config's `repo`) into the root-owned cache `/var/lib/agent-task/main.git` and hand it to the runner's `origin.git` as a bundle; make the
 task as the runner (task id `t-<yyyymmdd>-<hhmmss>` UTC unless `--id`); copy `grant.json` and `spec.txt` into `/var/lib/agent-task/tasks/<id>/`
 (read as the runner); run `agent grant approve` as the gateway user, which shows its own screen and waits for `y` (the one approval); run the
 task as the runner; print the report's key lines and the gateway state, and exit with the run's exit code. It never approves by itself (no
@@ -34,9 +41,9 @@ An approved grant is good for one run: a second `openRun` with the same grant (o
 - `grant.json`: the same grant object.
 - `spec.txt`: the goal, byte for byte.
 
-The task id matches `^[a-z0-9][a-z0-9-]{2,60}$`. The default grant allows 0.25 USD, 40 tool calls, 2 hours and risk tier `low` only. These defaults live in `src/run/config.js`.
+The task id matches `^[a-z0-9][a-z0-9-]{2,60}$`. The default grant allows 0.25 USD, 40 tool calls and 2 hours, and risk tier `low` for a scratch task or the tiers of its paths for a scoped task. These defaults live in `src/run/config.js`. `makeTask({ ..., paths })` makes a scoped task; with no `paths` it makes a scratch task.
 
-Rules checked before anything is sent to the gateway: the repo is the one configured repo, the branch is `task/<task_id>`, the grant repos and paths are exactly as above, the allowed tiers are exactly `["low"]`, `spec.txt` equals the goal, and the target file does not exist on `main`. A broken rule gives a report with outcome `refused` and exit 2.
+Rules checked before anything is sent to the gateway: the repo is the one configured repo, the branch is `task/<task_id>`, the grant repos and paths are exactly as above, the allowed tiers are exactly `["low"]` for a scratch task or exactly the tiers of its paths for a scoped task, `spec.txt` equals the goal, and for a scratch task the target file does not exist on `main`, while for a scoped task each path exists on `main` as the kind it says, is not a symlink and is not locked there. A broken rule gives a report with outcome `refused` and exit 2.
 
 ## Approve the grant
 
@@ -52,7 +59,7 @@ Start the run from the runner account after the gateway is up and doctor passes.
 
 Steps, in order: lock, load task, find the gateway (discovery file and `ping`), fresh clone and branch, `openRun`, journal, build, local scope check, one commit, `pushBranch`, `openPullRequest`, `requestReview`, `requestMerge`, final journal entry, `endRun`, report.
 
-- The builder talks to the model only through the gateway `modelCall` verb. It has `read_file`, `write_file` and `list_dir`. The gateway does not pass native tool definitions to the provider, so the model asks for a tool with one JSON object in its reply, and a plain-text reply ends the build.
+- The builder talks to the model only through the gateway `modelCall` verb. It has `read_file` (a numbered line range, at most 400 lines a call), `write_file` and `list_dir`, and in a scoped task also `replace_in_file` (the old text must occur exactly once in an existing file). The gateway does not pass native tool definitions to the provider, so the model asks for a tool with one JSON object in its reply, and a plain-text reply ends the build.
 - `pushBranch`, `openPullRequest`, `requestReview` and `requestMerge` are never retried after a transport error. `modelCall` is retried once with the same request id.
 - `requestReview` is called at most twice, and the second time only after the overseer was unavailable or rate limited. An approve or a block is never asked again.
 - The merge decision is repeated only while the sole problem is that the required checks have not finished (or the pull request lookup lagged), at most 6 calls: the first after `ci_wait_first_s` (90 s), then every `ci_poll_s` (60 s). A `busy` or `decision_changed` refusal (no merge call was made) is asked again within the same 6.

@@ -35,7 +35,11 @@ test('T13 each task rule, broken once, is refused before openRun', async () => {
   const cases = {
     other_repo: (d) => { d.repo = 'github.com/KosherKev/other'; },
     scope_repos: (d) => { d.grant.scope.repos = ['KosherKev/agent-core', 'KosherKev/other']; },
-    scope_paths_wide: (d) => { d.grant.scope.paths = ['docs/']; },
+    scope_paths_root: (d) => { d.grant.scope.paths = ['.']; },
+    scope_paths_locked: (d) => { d.grant.scope.paths = ['.github/']; },
+    scope_paths_agent_read: (d) => { d.grant.scope.paths = ['README.md']; },
+    scope_paths_high: (d) => { d.grant.scope.paths = ['self-model.json']; },
+    scope_tiers_wrong: (d) => { d.grant.scope.paths = ['docs/']; d.grant.allowed_risk_tiers = ['medium']; },
     scope_paths_two: (d) => { d.grant.scope.paths.push('docs/agent-scratch/x.txt'); },
     scope_paths_other_file: (d) => { d.grant.scope.paths = ['docs/agent-scratch/another.txt']; },
     branch: (d) => { d.branch = 'task/other'; },
