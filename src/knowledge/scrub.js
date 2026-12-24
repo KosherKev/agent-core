@@ -13,6 +13,7 @@ const PATTERNS = [
   [/\bxai-[A-Za-z0-9]{8,}/g, REDACTED],
   [/\bAKIA[0-9A-Z]{12,}/g, REDACTED],
   [/\bAIza[0-9A-Za-z_-]{20,}/g, REDACTED],
+  [/\b(?:sk_live_|sk_test_|rk_live_|rk_test_)[a-zA-Z0-9]{8,}\b/g, REDACTED],
   [/\b(password|passwd|secret|token|api[_-]?key|apikey)(["']?\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi, `$1$2${REDACTED}`],
 ];
 

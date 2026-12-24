@@ -19,3 +19,19 @@ test('DENY_FILE names the files recall never reads', () => {
   for (const n of ['credentials.json', 'x.pem', 'x.key', '.env', '.env.local', 'id_rsa', 'x.p12', 'my-secret.txt', 'api-token.json', 'run.jsonl.bak', 'X.PEM']) assert.equal(DENY_FILE(n), true, n);
   for (const n of ['r1.reviews.jsonl', 'LOG.md', 'overseer-spend.jsonl', 'merge.hold']) assert.equal(DENY_FILE(n), false, n);
 });
+
+test('scrub redacts Stripe sk_live_, sk_test_, rk_live_, rk_test_ keys but not publishable keys', () => {
+  const redacted = '[REDACTED]';
+  const inputs = [
+    'sk_live_abc12345',
+    'sk_test_98765432abc',
+    'rk_live_abcdefgh',
+    'rk_test_12345678xy',
+    'pk_live_abc12345', // should NOT be redacted
+  ];
+  const expected = [redacted, redacted, redacted, redacted, 'pk_live_abc12345'];
+  for (let i = 0; i < inputs.length; i++) {
+    const output = scrub(inputs[i]);
+    assert.equal(output, expected[i], `Failed on input: ${inputs[i]}`);
+  }
+});
