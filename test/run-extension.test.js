@@ -64,8 +64,8 @@ test('end to end: a run that files a request stops before any push; the ledger g
 test('hand-merge tasks: a tier-high path only with handMerge; locked, agent-read and payments-free rules still hold; checkTask takes the high grant', () => {
   const config = makeRunConfig();
   const base = mkdtempSync(join(tmpdir(), 'hm-'));
-  const paths = ['mcp-servers/repo-history/', 'test/mcp-repo-history.test.js'];
-  assert.throws(() => makeTask({ task_id: 'no-flag', goal: 'g', dir: join(base, 'a'), config, paths }), /scope_tier: "mcp-servers\/repo-history\/" is risk tier high; the gateway never merges it \(a hand-merge task/);
+  const paths = ['mcp-servers/next-server/', 'test/mcp-next-server.test.js'];
+  assert.throws(() => makeTask({ task_id: 'no-flag', goal: 'g', dir: join(base, 'a'), config, paths }), /scope_tier: "mcp-servers\/next-server\/" is risk tier high; the gateway never merges it \(a hand-merge task/);
   makeTask({ task_id: 'build-history', goal: 'g', dir: join(base, 'b'), config, paths, handMerge: true });
   const doc = JSON.parse(readFileSync(join(base, 'b', 'task.json'), 'utf8'));
   assert.deepEqual(doc.grant.allowed_risk_tiers, ['medium', 'high']);
@@ -73,6 +73,7 @@ test('hand-merge tasks: a tier-high path only with handMerge; locked, agent-read
   const lowered = JSON.parse(JSON.stringify(doc)); lowered.grant.allowed_risk_tiers = ['medium'];
   assert.match(checkTask(lowered, config).reason, /^task_scope_tier/);
   assert.throws(() => makeTask({ task_id: 'locked-one', goal: 'g', dir: join(base, 'c'), config, paths: ['mcp-servers/docs-search/'], handMerge: true }), /scope_locked/);
+  assert.throws(() => makeTask({ task_id: 'locked-two', goal: 'g', dir: join(base, 'c2'), config, paths: ['mcp-servers/repo-history/'], handMerge: true }), /scope_locked/, 'a pinned server is locked');
   assert.throws(() => makeTask({ task_id: 'agent-read', goal: 'g', dir: join(base, 'd'), config, paths: ['mcp-servers/x/README.md'], handMerge: true }), /scope_agent_read/);
   assert.throws(() => makeTask({ task_id: 'no-high', goal: 'g', dir: join(base, 'e'), config, paths: ['docs/'], handMerge: true }), /hand_merge_unneeded/);
   assert.throws(() => makeTask({ task_id: 'no-paths', goal: 'g', dir: join(base, 'f'), config, handMerge: true }), /hand_merge_needs_paths/);
@@ -81,8 +82,8 @@ test('hand-merge tasks: a tier-high path only with handMerge; locked, agent-read
 
 test('checkScopeInClone allowMissing: a new folder or file is fine; a symlink or a file in its path is not', () => {
   const w = mkdtempSync(join(tmpdir(), 'am-')); mkdirSync(join(w, 'mcp-servers')); mkdirSync(join(w, 'test'));
-  assert.equal(checkScopeInClone(['mcp-servers/repo-history/', 'test/mcp-repo-history.test.js'], w, []).code, 'scope_missing');
-  assert.equal(checkScopeInClone(['mcp-servers/repo-history/', 'test/mcp-repo-history.test.js'], w, [], { allowMissing: true }).ok, true);
+  assert.equal(checkScopeInClone(['mcp-servers/next-server/', 'test/mcp-next-server.test.js'], w, []).code, 'scope_missing');
+  assert.equal(checkScopeInClone(['mcp-servers/next-server/', 'test/mcp-next-server.test.js'], w, [], { allowMissing: true }).ok, true);
   writeFileSync(join(w, 'afile'), 'x'); symlinkSync(join(w, 'test'), join(w, 'link'));
   assert.equal(checkScopeInClone(['afile/x/'], w, [], { allowMissing: true }).code, 'scope_invalid');
   assert.equal(checkScopeInClone(['link/x.test.js'], w, [], { allowMissing: true }).code, 'scope_invalid');
@@ -97,11 +98,11 @@ async function handWorld(merges) {
   writeFileSync(join(s, 'mcp-servers', 'docs-search', 'server.mjs'), 'export const a = 1;\n'); writeFileSync(join(s, 'test', 'keep.test.js'), '// keep\n');
   git(s, 'add', '-A'); git(s, '-c', 'user.name=s', '-c', 'user.email=s@l', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'm'); git(s, 'push', '-q', 'origin', 'main');
   const dir = join(env.root, 'task-hm');
-  makeTask({ task_id: 'build-history', goal: 'Write the repo-history server.', dir, config: env.config, paths: ['mcp-servers/repo-history/', 'test/mcp-repo-history.test.js'], handMerge: true });
+  makeTask({ task_id: 'build-history', goal: 'Write the repo-history server.', dir, config: env.config, paths: ['mcp-servers/next-server/', 'test/mcp-next-server.test.js'], handMerge: true });
   const model = [
-    toolReply({ tool: 'write_file', path: 'mcp-servers/repo-history/server.mjs', content: "import { readFileSync } from 'node:fs';\nexport const n = 1;\n" }),
-    toolReply({ tool: 'write_file', path: 'mcp-servers/repo-history/package.json', content: '{"name":"repo-history","type":"module"}\n' }),
-    toolReply({ tool: 'write_file', path: 'test/mcp-repo-history.test.js', content: "import { test } from 'node:test';\ntest('x', () => {});\n" }),
+    toolReply({ tool: 'write_file', path: 'mcp-servers/next-server/server.mjs', content: "import { readFileSync } from 'node:fs';\nexport const n = 1;\n" }),
+    toolReply({ tool: 'write_file', path: 'mcp-servers/next-server/package.json', content: '{"name":"next-server","type":"module"}\n' }),
+    toolReply({ tool: 'write_file', path: 'test/mcp-next-server.test.js', content: "import { test } from 'node:test';\ntest('x', () => {});\n" }),
     finalReply(),
   ];
   const gw = await startFakeGateway(env, { modelCall: model, requestMerge: merges });
@@ -114,7 +115,7 @@ test('end to end: a hand-merge build pushes the new server and test, and ends re
     const r = await w.run();
     assert.equal(r.exit, EXIT.OK, JSON.stringify(r.report.stop)); assert.equal(r.report.outcome, 'ready_for_hand_merge');
     assert.equal(w.gw.count('requestMerge'), 2, 'CI pending is waited for');
-    assert.deepEqual(r.report.changed_files, ['A mcp-servers/repo-history/package.json', 'A mcp-servers/repo-history/server.mjs', 'A test/mcp-repo-history.test.js']);
+    assert.deepEqual(r.report.changed_files, ['A mcp-servers/next-server/package.json', 'A mcp-servers/next-server/server.mjs', 'A test/mcp-next-server.test.js']);
     assert.equal(w.gw.calls.find((c) => c.method === 'openRun').params.grant.allowed_risk_tiers.includes('high'), true);
     assert.equal(w.gw.calls.at(-1).params.outcome, 'ok');
     assert.match(readFileSync(r.files.text, 'utf8'), /^hand merge: PR 1 passed every check but the tier/m);
