@@ -51,7 +51,7 @@ export function entryTier(riskTable, entry) {
  * Check scope entries without a clone (task creation). Returns { ok: true, tiers } (the sorted distinct tiers of the entries) or
  * { ok: false, reason }. `scratchDir` is reserved for scratch tasks. `ceiling` is the run config's grant_allowed_risk_tiers.
  */
-export function checkScopeEntries(entries, { riskTable, contextList, locked, scratchDir, ceiling }) {
+export function checkScopeEntries(entries, { riskTable, contextList, locked, scratchDir, ceiling, allowHigh = false }) {
   const fail = (code, what) => ({ ok: false, reason: `${code}: ${what}` });
   if (!Array.isArray(entries) || entries.length < 1 || entries.length > SCOPE_LIMITS.MAX_ENTRIES) return fail('scope_invalid', `give 1 to ${SCOPE_LIMITS.MAX_ENTRIES} paths`);
   if (new Set(entries).size !== entries.length) return fail('scope_invalid', 'a path is listed twice');
@@ -64,7 +64,8 @@ export function checkScopeEntries(entries, { riskTable, contextList, locked, scr
     if (contextRuleFor(contextList, segs(e).join('/'))) return fail('scope_agent_read', `${shown} is a path agents read as instructions (merged by hand only)`);
     if (under(e, scratchDir)) return fail('scope_scratch', `${shown} is the scratch folder; a scratch task takes no --path`);
     const t = entryTier(riskTable, e);
-    if (t !== 'low' && t !== 'medium') return fail('scope_tier', `${shown} is risk tier ${t}; the gateway never merges it`);
+    if (t === 'high' && allowHigh) { tiers.add(t); continue; } // a hand-merge task (N5): the gateway never merges it, a human does
+    if (t !== 'low' && t !== 'medium') return fail('scope_tier', `${shown} is risk tier ${t}; the gateway never merges it${t === 'high' ? ' (a hand-merge task, --hand-merge, may take it and stops at the pull request)' : ''}`);
     if (!ceiling.includes(t)) return fail('scope_tier', `${shown} is risk tier ${t}, above the run config's grant_allowed_risk_tiers`);
     tiers.add(t);
   }
@@ -72,12 +73,22 @@ export function checkScopeEntries(entries, { riskTable, contextList, locked, scr
 }
 
 /** Check scope entries against the clone (after it exists, before openRun): every file entry is a regular file, every directory entry a directory. */
-export function checkScopeInClone(entries, workdir, locked) {
+export function checkScopeInClone(entries, workdir, locked, { allowMissing = false } = {}) {
   for (const e of entries) {
     const shown = JSON.stringify(e.slice(0, 80));
     if (isLocked(e, locked) || locked.some((l) => under(e, l))) return { ok: false, code: 'scope_locked', detail: `${shown} is locked on main` };
     const p = join(workdir, ...segs(e));
-    let st; try { st = lstatSync(p); } catch { return { ok: false, code: 'scope_missing', detail: `${shown} does not exist on main` }; }
+    let st; try { st = lstatSync(p); } catch {
+      if (!allowMissing) return { ok: false, code: 'scope_missing', detail: `${shown} does not exist on main` };
+      // a hand-merge task (N5) creates its server folder and test: the entry may be missing, but every part of it that exists is a real
+      // directory, never a symlink or a file
+      const parts = segs(e);
+      for (let i = 1; i < parts.length; i += 1) {
+        let a; try { a = lstatSync(join(workdir, ...parts.slice(0, i))); } catch { break; }
+        if (a.isSymbolicLink() || !a.isDirectory()) return { ok: false, code: 'scope_invalid', detail: `${shown}: ${JSON.stringify(parts.slice(0, i).join('/'))} is not a real directory on main` };
+      }
+      continue;
+    }
     if (st.isSymbolicLink()) return { ok: false, code: 'scope_invalid', detail: `${shown} is a symlink` };
     if (isDirEntry(e) ? !st.isDirectory() : !st.isFile()) return { ok: false, code: 'scope_invalid', detail: `${shown} is ${isDirEntry(e) ? 'not a directory' : 'not a file'} on main` };
   }

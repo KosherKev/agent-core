@@ -3,9 +3,40 @@ import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { confine, ConfineError, foldSegment, isReadDenied } from '../builder-confine.js';
 import { makeRedactor } from '../builder-redact.js';
+import { validateExtensionRequest } from '../validators.js';
 
 export const LIMITS = Object.freeze({ MAX_MALFORMED_IN_ROW: 3, MAX_TRUNCATIONS: 1, MAX_FILE_BYTES: 200000, MAX_READ_BYTES: 50000 });
-export const TOOL_NAMES = Object.freeze(['read_file', 'write_file', 'list_dir', 'replace_in_file']);
+export const TOOL_NAMES = Object.freeze(['read_file', 'write_file', 'list_dir', 'replace_in_file', 'request_capability']);
+/** Extension requests (N5, specs/extension-requests-spec.md X2): the v1 schema plus these caps. One request ends the build. */
+export const REQUEST_LIMITS = Object.freeze({ MAX_TEXT: 500, MAX_SCOPES: 5, MAX_STEPS: 10 });
+const CAPABILITY_NAME = /^[a-z0-9][a-z0-9_-]{0,39}(\.[a-z0-9][a-z0-9_-]{0,39})?$/;
+export const REQUEST_LINES = Object.freeze([
+  '{"tool":"request_capability","missing_capability":"<server or server.tool, lowercase>","why":"<what the task needs that no tool gives>","proposed_approach":"<what the tool would do>","scopes_wanted":["<scope>"],"undo_plan":{"reversal_steps":["<how to remove it>"]}}',
+  'If the task needs information or an action that none of your tools can give, ask for it with request_capability instead of guessing. That ends this run; nothing is pushed.',
+]);
+
+/**
+ * Check one request_capability reply against the extension-request v1 schema and the caps. Returns { request } (the object as the
+ * schema has it, with schema_version "1") or { malformed: reason }. Only the named fields are kept.
+ */
+export function checkRequest(o) {
+  const text = (v) => typeof v === 'string' && v.trim() !== '' && v.length <= REQUEST_LIMITS.MAX_TEXT && /^[\x20-\x7e\n]*$/.test(v);
+  if (typeof o.missing_capability !== 'string' || !CAPABILITY_NAME.test(o.missing_capability)) return { malformed: 'missing_capability must be <server> or <server>.<tool>: lowercase letters, digits, - and _' };
+  for (const k of ['why', 'proposed_approach']) if (!text(o[k])) return { malformed: `${k} must be plain text of 1 to ${REQUEST_LIMITS.MAX_TEXT} characters` };
+  if (!Array.isArray(o.scopes_wanted) || o.scopes_wanted.length > REQUEST_LIMITS.MAX_SCOPES || !o.scopes_wanted.every((x) => typeof x === 'string' && /^[a-z][a-z0-9:_-]{0,59}$/.test(x))) return { malformed: `scopes_wanted must be a list of at most ${REQUEST_LIMITS.MAX_SCOPES} scope names like "repo:read:history"` };
+  const u = o.undo_plan;
+  if (!u || typeof u !== 'object' || Array.isArray(u)) return { malformed: 'undo_plan must be an object with "reversal_steps" (a list of steps) or "button_ref"' };
+  const undo = {};
+  if (u.button_ref !== undefined) { if (!text(u.button_ref)) return { malformed: 'undo_plan.button_ref must be plain text' }; undo.button_ref = u.button_ref; }
+  if (u.reversal_steps !== undefined) {
+    if (!Array.isArray(u.reversal_steps) || !u.reversal_steps.length || u.reversal_steps.length > REQUEST_LIMITS.MAX_STEPS || !u.reversal_steps.every(text)) return { malformed: `undo_plan.reversal_steps must be 1 to ${REQUEST_LIMITS.MAX_STEPS} plain-text steps` };
+    undo.reversal_steps = u.reversal_steps;
+  }
+  const request = { schema_version: '1', missing_capability: o.missing_capability, why: o.why, proposed_approach: o.proposed_approach, scopes_wanted: [...new Set(o.scopes_wanted)], undo_plan: undo };
+  const v = validateExtensionRequest(request);
+  if (!v.valid) return { malformed: `request does not match the extension-request format: ${String(v.errors[0] ?? '').slice(0, 120)}` };
+  return { request };
+}
 /** read_file line ranges (widen-runs spec): at most this many lines a call. */
 export const MAX_READ_LINES = 400;
 
@@ -36,6 +67,7 @@ export function systemPrompt(target, capabilities = [], scope = null) {
     '{"tool":"list_dir","path":"<path>"}',
     `{"tool":"write_file","path":"${target}","content":"<full text of the file>"}`,
   ];
+  lines.push(...REQUEST_LINES);
   if (capabilities.length) {
     lines.push('{"tool":"capability","name":"<capability name>","arguments":{<the arguments>}}');
     lines.push('For a capability, "tool" is always "capability" and its name goes in "name".');
@@ -196,6 +228,7 @@ export function parseReply(content, granted = []) {
     return { malformed: `"tool" must be "capability" for ${o.tool}; call it as {"tool":"capability","name":"${o.tool}","arguments":{...}}` };
   }
   if (!o || typeof o !== 'object' || Array.isArray(o) || !TOOL_NAMES.includes(o.tool)) return { malformed: 'unknown tool' };
+  if (o.tool === 'request_capability') { const r = checkRequest(o); return r.malformed ? r : { call: { name: 'request_capability', args: r.request } }; }
   if (typeof o.path !== 'string') return { malformed: 'path must be a string' };
   if (o.tool === 'write_file' && typeof o.content !== 'string') return { malformed: 'content must be a string' };
   if (o.tool === 'replace_in_file' && (typeof o.old !== 'string' || !o.old || typeof o.new !== 'string')) return { malformed: 'replace_in_file needs "old" (non-empty text) and "new" (text)' };
@@ -206,7 +239,8 @@ export function parseReply(content, granted = []) {
 /**
  * The tool loop. `model(messages)` is supplied by the run loop and returns
  * { ok: true, message, finish_reason } or { ok: false, kind: 'grant_limit' | 'lost' | 'failed', code, message }.
- * Result: { status: 'completed' | 'failed' | 'scope' | 'grant_limit' | 'lost', detail, code?, steps, tool_calls, wrote }.
+ * Result: { status: 'completed' | 'failed' | 'scope' | 'grant_limit' | 'lost' | 'needs_capability', detail, code?, steps, tool_calls, wrote,
+ * request? }. needs_capability carries the checked extension request; nothing the build wrote is pushed.
  */
 export async function runBuilder({ workdir, task, config, model, capability = null, check = null, rec = { attempt() {}, issue() {} }, redact = makeRedactor(null) }) {
   const scope = task.kind === 'scoped' ? task.scope : null;
@@ -258,6 +292,10 @@ export async function runBuilder({ workdir, task, config, model, capability = nu
     if (toolCalls >= maxCalls) return out('grant_limit', 'tool_calls: the run reached max_tool_calls', { code: 'tool_calls' });
     toolCalls += 1;
     const { name, args } = p.call;
+    if (name === 'request_capability') {
+      rec.attempt(`tool request_capability ${args.missing_capability}`, 'ok', 'extension request filed; the build ends');
+      return out('needs_capability', `needs_capability: ${args.missing_capability}`, { request: args });
+    }
     messages.push({ role: 'assistant', content: res.message.content });
     if (name === 'capability') {
       // One call through the gateway (call_capability): the gateway checks the grant, the pinned hash and the per-grant call limit.

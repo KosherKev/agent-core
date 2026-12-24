@@ -118,6 +118,8 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
     const loaded = typeof task === 'string' ? loadTask(task, config) : checkTask(task, config);
     if (!loaded.ok) return result(EXIT.REFUSED, 'refused', { code: loaded.reason.split(':')[0], detail: loaded.reason });
     const t = loaded.task;
+    // a hand-merge task (N5): its grant allows tier high, which the gateway never merges; makeTask allows it only with --hand-merge
+    const handMerge = t.kind === 'scoped' && t.grant.allowed_risk_tiers.includes('high');
     rep.task_id = t.task_id; rep.goal_sha256 = t.goal_sha256;
 
     // 3. the gateway
@@ -149,7 +151,7 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
     if (t.kind === 'scratch' && existsSync(join(workdir, t.target))) return result(EXIT.REFUSED, 'refused', { code: 'target_exists', detail: 'the scratch file already exists on main' });
     // a scoped task: every path exists on main as the kind it says (file, or dir/), and none is locked there (the gateway reads the list at the base)
     if (t.kind === 'scoped') {
-      const sc = checkScopeInClone(t.scope, workdir, lockedEntries(workdir));
+      const sc = checkScopeInClone(t.scope, workdir, lockedEntries(workdir), { allowMissing: handMerge });
       if (!sc.ok) return result(EXIT.REFUSED, 'refused', { code: sc.code, detail: sc.detail });
     }
 
@@ -247,6 +249,13 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
     if (built.status === 'lost') { gone = true; return result(EXIT.UNKNOWN, 'failed', { code: built.code ?? 'run_not_open', detail: 'the gateway lost the run during the build' }); }
     if (built.status === 'grant_limit') return end(EXIT.GRANT_LIMIT, 'failed', { code: built.code ?? 'grant_limit', detail: built.detail }, { endOutcome: 'failed' });
     if (built.status === 'scope') return end(EXIT.FAILED, 'refused', { code: 'write_outside_scope', detail: built.detail }, { endOutcome: 'refused' });
+    if (built.status === 'needs_capability') {
+      // an extension request (N5): recorded in the gateway ledger as a journal issue and in the report; nothing is pushed
+      const q = built.request;
+      rep.extension_request = q;
+      await issue('improvement', 'low', `extension request: ${q.missing_capability}: ${q.why}`.slice(0, 600), `proposed: ${q.proposed_approach}`.slice(0, 600), 'extension-request');
+      return end(EXIT.FAILED, 'failed', { code: 'needs_capability', detail: `the builder asked for a capability it lacks: ${q.missing_capability}` }, { endOutcome: 'failed' });
+    }
     if (built.status !== 'completed') return end(EXIT.FAILED, 'failed', { code: 'build_failed', detail: built.detail }, { endOutcome: 'failed' });
 
     // 8 and 9. commit, then the pre-push check; nothing leaves this machine until the check passes
@@ -356,6 +365,13 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
           return unclearMerge('merge_outcome_unclear', 'an eligible live decision came back without a merge result');
         }
         if (d.mode !== 'live' && d.eligible === true && checks.length === 8 && failing.length === 0) return end(EXIT.OK, 'ok', null, { endOutcome: 'ok' });
+        // a hand-merge task (N5 X5): the gateway never merges tier high, so the risk_tier check fails by design; with every other check
+        // passing the run is done and the pull request waits for a human merge
+        if (handMerge) {
+          const rest = failing.filter((c) => !(c.name === 'risk_tier' && /^highest tier high is never merged/.test(detailText(c))));
+          if (rest.length < failing.length && rest.length === 0 && checks.length === 8) { rep.hand_merge = { pr: prNo }; return end(EXIT.OK, 'ready_for_hand_merge', null, { endOutcome: 'ok' }); }
+          if (rest.length < failing.length && decisionPending(rest)) failing = rest;
+        }
         if (!decisionPending(failing)) return end(EXIT.FAILED, 'failed', { code: 'not_eligible', detail: `failing checks: ${failing.map((c) => c.name).join(', ') || 'none'}` }, { endOutcome: 'failed' });
       }
       if (k === config.ci_max_decisions) return end(EXIT.FAILED, 'failed', { code: 'ci_timeout', detail: failing.some((c) => c.name === 'pr') ? 'the pull request lookup did not succeed in time' : failing.length ? 'the required checks did not finish in time' : 'the merge decision did not settle in time' }, { endOutcome: 'failed' });

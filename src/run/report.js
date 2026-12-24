@@ -39,6 +39,14 @@ export function reportText(r) {
   if (r.base_sha) L.push(`base: ${r.base_sha}`);
   if (r.head_sha) L.push(`head: ${r.head_sha}`);
   if (Array.isArray(r.changed_files) && r.changed_files.length) L.push(`changed: ${r.changed_files.join(', ')}`);
+  if (r.hand_merge) L.push(`hand merge: PR ${r.hand_merge.pr ?? '-'} passed every check but the tier; the gateway never merges it, so it waits for a human`);
+  if (r.extension_request) {
+    const q = r.extension_request; const one = (x) => String(x ?? '').replace(/\s+/g, ' ').slice(0, 300);
+    L.push(`request: ${one(q.missing_capability)}: ${one(q.why)}`);
+    L.push(`request approach: ${one(q.proposed_approach)}`);
+    L.push(`request scopes: ${(q.scopes_wanted ?? []).map(one).join(', ') || 'none'}`);
+    L.push(`request undo: ${q.undo_plan?.button_ref ? one(q.undo_plan.button_ref) : (q.undo_plan?.reversal_steps ?? []).map(one).join(' / ')}`);
+  }
   if (r.review) L.push(`review: ${r.review.verdict} (${(r.review.reasons ?? []).length} reasons)`);
   for (const x of r.review?.reasons ?? []) L.push(`  - ${x}`);
   r.decisions.forEach((d, i) => {

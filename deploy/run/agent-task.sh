@@ -4,6 +4,8 @@
 #   agent-task "<goal>"                 (a scratch task; task id t-<yyyymmdd>-<hhmmss>, UTC)
 #   agent-task --id <task-id> "<goal>"
 #   agent-task --path <file or dir/> [--path ...] "<goal>"   (a scoped task: edit and add files under those paths, widen-runs spec)
+#   agent-task --hand-merge --path mcp-servers/<id>/ ... "<goal>"   (N5: may take a tier-high path, a new MCP server; the run stops at
+#                                                                  the pull request, which only a human merges)
 #
 # From the Mac, one line:  caffeinate -i limactl shell mcp-proof sudo agent-task "<goal>"
 #
@@ -26,12 +28,14 @@ S="${AGENT_TASK_STATE:-/var/lib/agent-task}"
 SOCK="${AGENT_TASK_SOCKET:-/run/agent-gateway/gateway.sock}"
 GWU=agentgw; RUNU=agentrun
 
-USAGE='usage: agent-task [--id <task-id>] [--path <file or dir/> ...] "<goal>"'
-ID=''; GOAL=''; PATHS=()
+USAGE='usage: agent-task [--id <task-id>] [--hand-merge] [--path <file or dir/> ...] "<goal>"'
+ID=''; GOAL=''; PATHS=(); HAND=0
+HX="${AGENT_TASK_HISTORY_DIR:-/opt/agent-docs/agent-core-history}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --id) [ $# -ge 2 ] || die "$USAGE"; ID="$2"; shift 2 ;;
     --path) [ $# -ge 2 ] || die "$USAGE"; PATHS+=("$2"); shift 2 ;;
+    --hand-merge) HAND=1; shift ;;
     --*) die "$USAGE (unknown option $1)" ;;
     *) [ -z "$GOAL" ] || die "$USAGE (put the goal in one pair of quotes)"; GOAL="$1"; shift ;;
   esac
@@ -40,6 +44,7 @@ done
 [ "${#PATHS[@]}" -le 10 ] || die "at most 10 --path entries"
 for p in "${PATHS[@]}"; do [[ "$p" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || die "a --path may hold only letters, digits, . _ - and / (a directory ends with /)"; done
 # the paths go to makeTask as JSON (null for a scratch task); task.js checks each one (locked, agent-read, tier, scratch folder)
+[ "$HAND" = 0 ] || [ "${#PATHS[@]}" -gt 0 ] || die "--hand-merge needs at least one --path"
 if [ "${#PATHS[@]}" -eq 0 ]; then PATHS_JSON=null; else PATHS_JSON="[$(printf '"%s",' "${PATHS[@]}" | sed 's/,$//')]"; fi
 [ -n "$ID" ] || ID="t-$(date -u +%Y%m%d-%H%M%S)"
 [[ "$ID" =~ ^[a-z0-9][a-z0-9-]{2,60}$ ]] || die "the task id must be 3 to 61 of a-z, 0-9 and -, starting with a letter or digit"
@@ -93,18 +98,29 @@ say "main: $MAIN"
 for p in "${PATHS[@]}"; do
   q="${p%/}"
   E="$(git -C "$S/main.git" ls-tree refs/heads/main -- "$q")" || die "could not read --path $p on main"
+  # a hand-merge task (N5) creates its server folder and test, so a path it names may be missing on main
+  if [ -z "$E" ] && [ "$HAND" = 1 ]; then say "--path $p is new (not on main)"; continue; fi
   [ -n "$E" ] && [ "$(wc -l <<<"$E")" -eq 1 ] && [ "${E#*$'\t'}" = "$q" ] || die "--path $p is not on main ($MAIN)"
   M="${E%% *}"; Y="$(cut -d' ' -f2 <<<"$E")"
   if [ "${p: -1}" = / ]; then [ "$Y" = tree ] || die "--path $p is not a directory on main"
   else [ "$Y" = blob ] && [ "$M" != 120000 ] || die "--path $p is not a regular file on main (a directory needs a trailing /)"; fi
 done
 
+# the commit history for the repo-history capability (N5): written only when its folder exists (made root-owned by hand at install), as
+# one text file the server reads; a merge commit lists the files it changed against its first parent. A failure here stops nothing.
+if [ -d "$HX" ] && [ ! -L "$HX" ]; then
+  if git -C "$S/main.git" log --no-color --diff-merges=first-parent --format='commit %H %cs %s' --name-status refs/heads/main >"$HX/.history.txt.new" \
+     && [ "$(wc -c <"$HX/.history.txt.new")" -le 5000000 ]; then
+    chmod 0644 "$HX/.history.txt.new"; mv -f "$HX/.history.txt.new" "$HX/history.txt"; say "history: $HX/history.txt ($(grep -c '^commit ' "$HX/history.txt") commits)"
+  else rm -f "$HX/.history.txt.new"; say "history: not written (git log failed or over 5 MB); the old file stays"; fi
+fi
+
 # ---- 3. the task, made by the runner ----
-runuser -u "$RUNU" -- env HOME=/home/agentrun AGENT_HOME="$H" AGENT_RUN_CONFIG="$R/run-config.json" AGENT_TASK_I="$I" AGENT_TASK_ID="$ID" AGENT_TASK_GOAL="$GOAL" AGENT_TASK_DIR="$R/tasks/$ID" AGENT_TASK_PATHS="$PATHS_JSON" "$N" --input-type=module -e '
+runuser -u "$RUNU" -- env HOME=/home/agentrun AGENT_HOME="$H" AGENT_RUN_CONFIG="$R/run-config.json" AGENT_TASK_I="$I" AGENT_TASK_ID="$ID" AGENT_TASK_GOAL="$GOAL" AGENT_TASK_DIR="$R/tasks/$ID" AGENT_TASK_PATHS="$PATHS_JSON" AGENT_TASK_HAND="$HAND" "$N" --input-type=module -e '
   const e = process.env;
   const t = await import(e.AGENT_TASK_I + "/src/run/task.js"); const c = await import(e.AGENT_TASK_I + "/src/run/config.js");
   let r;
-  try { r = t.makeTask({ task_id: e.AGENT_TASK_ID, goal: e.AGENT_TASK_GOAL, dir: e.AGENT_TASK_DIR, config: c.loadRunConfig(), paths: JSON.parse(e.AGENT_TASK_PATHS) }); }
+  try { r = t.makeTask({ task_id: e.AGENT_TASK_ID, goal: e.AGENT_TASK_GOAL, dir: e.AGENT_TASK_DIR, config: c.loadRunConfig(), paths: JSON.parse(e.AGENT_TASK_PATHS), handMerge: e.AGENT_TASK_HAND === "1" }); }
   catch (err) { console.error(`agent-task: ${String(err && err.message).slice(0, 300)}`); process.exit(1); }
   console.log(`agent-task: task ${r.task_id} goal sha256 ${r.goal_sha256}`);' || die "could not make the task (the reason is on the line above)"
 
@@ -128,6 +144,6 @@ set -e
 # ---- 7. summary ----
 echo "---- agent-task summary: task $ID, exit $RC ----"
 REPORT="$(sed -n 's/^report: //p' "$T/run.log" | tail -n 1)"
-if [ -n "$REPORT" ]; then runuser -u "$RUNU" -- grep -E '^(LIVE MERGE|outcome|detail|changed|stop|pr|review|decision [0-9]+ \(final\))' -- "$REPORT" | head -n 14 || true; fi
+if [ -n "$REPORT" ]; then runuser -u "$RUNU" -- grep -E '^(LIVE MERGE|outcome|detail|changed|hand merge|request|stop|pr|review|decision [0-9]+ \(final\))' -- "$REPORT" | head -n 20 || true; fi
 ST="$(state)" && say "gateway after: $ST" || say "could not read the gateway's state after the run"
 exit "$RC"

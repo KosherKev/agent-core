@@ -35,6 +35,7 @@
 /test/gateway-tools.test.js @KosherKev
 /test/gateway-one-run.test.js @KosherKev
 /test/deploy-agent-task.test.js @KosherKev
+/test/mcp-servers-rules.test.js @KosherKev
 /schemas/ @KosherKev
 /package.json @KosherKev
 /package-lock.json @KosherKev
@@ -69,7 +70,7 @@
 /test/ledger-capability.test.js @KosherKev
 /test/capability-v2-functions.test.js @KosherKev
 /test/capability-v2-schemas.test.js @KosherKev
-/mcp-servers/ @KosherKev
+/mcp-servers/docs-search/ @KosherKev
 /test/docs-search.test.js @KosherKev
 /test/mcp-deploy.test.js @KosherKev
 /test/capability-config.test.js @KosherKev

@@ -36,7 +36,8 @@ export function checkTask(doc, config = makeRunConfig()) {
   } else {
     let tables;
     try { tables = installTables(); } catch (e) { return { ok: false, reason: `task_scope_tables: ${String(e.message).slice(0, 120)}` }; }
-    const sc = checkScopeEntries(g.scope.paths, { ...tables, locked: lockedEntries(), scratchDir: config.scratch_dir, ceiling: config.grant_allowed_risk_tiers });
+    // a grant that allows tier high is a hand-merge task (N5): the approve screen showed "high", and the gateway never merges it
+    const sc = checkScopeEntries(g.scope.paths, { ...tables, locked: lockedEntries(), scratchDir: config.scratch_dir, ceiling: config.grant_allowed_risk_tiers, allowHigh: Array.isArray(g.allowed_risk_tiers) && g.allowed_risk_tiers.includes('high') });
     if (!sc.ok) return { ok: false, reason: `task_${sc.reason}` };
     if (!sameList(g.allowed_risk_tiers, sc.tiers)) return { ok: false, reason: `task_tiers_invalid: allowed_risk_tiers must be exactly ${JSON.stringify(sc.tiers)} for these paths` };
     scope = Object.freeze([...g.scope.paths]);
@@ -70,17 +71,20 @@ export function loadTask(dir, config = makeRunConfig()) {
 }
 
 /** The tiers a scoped task's paths have (checkTask then requires exactly these). Throws with the refusal when a path is not allowed. */
-function scopeTiers(paths, config) {
-  const sc = checkScopeEntries(paths, { ...installTables(), locked: lockedEntries(), scratchDir: config.scratch_dir, ceiling: config.grant_allowed_risk_tiers });
+function scopeTiers(paths, config, handMerge = false) {
+  const sc = checkScopeEntries(paths, { ...installTables(), locked: lockedEntries(), scratchDir: config.scratch_dir, ceiling: config.grant_allowed_risk_tiers, allowHigh: handMerge });
   if (!sc.ok) throw new Error(`makeTask: ${sc.reason}`);
+  if (handMerge && !sc.tiers.includes('high')) throw new Error('makeTask: hand_merge_unneeded: no path is risk tier high, so this task needs no --hand-merge');
   return sc.tiers;
 }
 
 /**
  * Write task.json, grant.json and spec.txt for a task id and a goal. The owner runs this, then approves grant.json with spec.txt.
- * `paths` null (the default) makes a scratch task; a list makes a scoped task over those paths (widen-runs spec).
+ * `paths` null (the default) makes a scratch task; a list makes a scoped task over those paths (widen-runs spec). `handMerge` (N5) lets
+ * the paths include tier high (a new MCP server folder); such a run stops at the pull request, for a human to merge.
  */
-export function makeTask({ task_id, goal, dir, config = makeRunConfig(), now = () => Date.now(), paths = null }) {
+export function makeTask({ task_id, goal, dir, config = makeRunConfig(), now = () => Date.now(), paths = null, handMerge = false }) {
+  if (handMerge && paths === null) throw new Error('makeTask: hand_merge_needs_paths: a hand-merge task needs --path');
   if (typeof goal !== 'string' || !/\S/.test(goal)) throw new Error('makeTask: goal must be non-empty text');
   // A v2 grant only when the run config lists capabilities; every other task keeps the v1 grant it always had.
   const caps = config.capabilities.map((c) => ({ name: c.name, definition_hash: c.definition_hash, max_calls: c.max_calls }));
@@ -89,7 +93,7 @@ export function makeTask({ task_id, goal, dir, config = makeRunConfig(), now = (
     scope: { repos: [config.gateway_repo], paths: paths === null ? [scratchPath(task_id, config)] : [...paths] },
     budget: { max_usd: config.grant_max_usd, max_tool_calls: config.grant_max_tool_calls },
     expires_at: new Date(now() + config.grant_expires_hours * 3600 * 1000).toISOString(),
-    allowed_risk_tiers: paths === null ? ['low'] : scopeTiers(paths, config),
+    allowed_risk_tiers: paths === null ? ['low'] : scopeTiers(paths, config, handMerge),
     ...(caps.length ? { capabilities: caps } : {}),
   };
   const doc = { schema_version: '1', goal, repo: config.repo, branch: `task/${task_id}`, grant };

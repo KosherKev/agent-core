@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeRunConfig, MAX_CAPABILITIES } from '../src/run/config.js';
 import { makeTask, checkTask } from '../src/run/task.js';
-import { systemPrompt, parseReply, frameResult, runBuilder } from '../src/run/builder.js';
+import { systemPrompt, parseReply, frameResult, runBuilder, REQUEST_LINES } from '../src/run/builder.js';
 import { runTask, EXIT } from '../src/run/loop.js';
 import { makeRedactor } from '../src/builder-redact.js';
 import { validateJournalEntry } from '../src/validators.js';
@@ -97,6 +97,7 @@ test('C2.5 system prompt: unchanged with no capabilities; with capabilities it a
     '{"tool":"read_file","path":"<path>"}',
     '{"tool":"list_dir","path":"<path>"}',
     `{"tool":"write_file","path":"${t}","content":"<full text of the file>"}`,
+    ...REQUEST_LINES, // N5: the extension request form, on every run
     'Paths are relative to the worktree root. When the file is written, reply with a short plain-text summary and no JSON.',
   ].join('\n');
   assert.equal(systemPrompt(t), before);
