@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { definitionHash, validateManifestV2, validateRegistryV2, loadScopeVocabulary, checkCapabilityAllowed } from '../src/capability-v2.js';
 import { TOOLS } from '../mcp-servers/docs-search/server.mjs';
+import { TOOLS as RH_TOOLS } from '../mcp-servers/repo-history/server.mjs';
+import * as guard from '../.github/scripts/locked-paths.mjs';
+import { makeRunConfig } from '../src/run/config.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CAPS = join(ROOT, 'config', 'capabilities');
@@ -58,4 +61,39 @@ test('CC.4 a grant listing the three docs-search tools passes the gateway\'s all
     const v = checkCapabilityAllowed({ grant, manifest: m, registry, now: new Date('2026-12-20T00:00:00Z'), vocabulary, builtins: [] });
     assert.ok(v.allowed, `${m.name}: ${v.reason}`);
   }
+});
+
+test('CC.5 repo-history (N5): pinned to merge 22b9247, its definitions are the server\'s own tools and the hashes listed live on the VM', () => {
+  const rh = manifests.filter((x) => x.server === 'repo-history');
+  assert.deepEqual(rh.map((x) => x.m.tool_definition.name).sort(), RH_TOOLS.map((t) => t.name).sort());
+  // the hashes the installed server listed through the host (proof/extension-requests E4, 2026-12-24)
+  const live = { recent_commits: 'f9393e6a6d012e166a175263dd2d1b94b93e8427f4884dc6a70da2465e378e65', commit_files: '41031d93880769e596dd61752096b403cb90e4c3912928128e6f06812f51d5c7' };
+  for (const { m } of rh) {
+    const t = RH_TOOLS.find((x) => x.name === m.tool_definition.name);
+    assert.deepEqual(m.tool_definition, JSON.parse(JSON.stringify(t)));
+    assert.equal(m.definition_hash, definitionHash(t)); assert.equal(m.definition_hash, live[t.name]);
+    assert.equal(m.origin.pinned_commit, '22b9247c5c7fd8584597b2d95684d42faf8cbca5');
+    assert.equal(m.origin.lockfile_sha256, createHash('sha256').update(readFileSync(join(ROOT, 'mcp-servers', 'repo-history', 'package-lock.json'))).digest('hex'));
+    assert.deepEqual([m.effect, m.network.egress, m.credentials, m.risk_tier, m.scopes, m.execution_identity], ['read', 'none', [], 'low', ['repo:read:history'], 'agentmcp-repo-history']);
+  }
+  assert.ok(vocabulary.has ? vocabulary.has('repo:read:history') : vocabulary.includes('repo:read:history'));
+});
+
+test('CC.6 a pinned server and its test are locked (N5: each server folder is locked in its pin PR)', () => {
+  const locked = guard.parseLocked(readFileSync(join(ROOT, '.github', 'locked-paths.txt'), 'utf8'));
+  for (const p of ['mcp-servers/docs-search/server.mjs', 'mcp-servers/repo-history/server.mjs', 'mcp-servers/repo-history/package-lock.json', 'test/mcp-repo-history.test.js', 'config/capabilities/repo-history/recent_commits.json']) assert.equal(guard.isLocked(p, locked), true, p);
+  assert.equal(guard.isLocked('mcp-servers/next-server/server.mjs', locked), false);
+  const owners = readFileSync(join(ROOT, '.github', 'CODEOWNERS'), 'utf8').split('\n');
+  for (const p of ['/mcp-servers/repo-history/ @KosherKev', '/test/mcp-repo-history.test.js @KosherKev']) assert.ok(owners.includes(p), p);
+});
+
+test('CC.7 the run-config lines for repo-history (deploy/mcp/run-config-lines/) name the pinned hashes and pass the run config check', () => {
+  const lines = read(join(ROOT, 'deploy', 'mcp', 'run-config-lines', 'repo-history.json'));
+  assert.deepEqual(lines.map((c) => c.name).sort(), ['repo-history.commit_files', 'repo-history.recent_commits']);
+  for (const c of lines) {
+    const m = manifests.find((x) => x.m.name === c.name).m;
+    assert.equal(c.definition_hash, m.definition_hash); assert.equal(c.max_calls, 20);
+    assert.match(c.line, /^[\x20-\x7e]+$/);
+  }
+  assert.equal(makeRunConfig({ capabilities: lines }).capabilities.length, 2);
 });

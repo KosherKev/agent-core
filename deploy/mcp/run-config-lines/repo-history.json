@@ -1,0 +1,14 @@
+[
+  {
+    "name": "repo-history.recent_commits",
+    "definition_hash": "f9393e6a6d012e166a175263dd2d1b94b93e8427f4884dc6a70da2465e378e65",
+    "max_calls": 20,
+    "line": "repo-history.recent_commits: list commits on agent-core main, newest first. Optional: path_prefix (file or folder), subject_starts_with (exact start of the subject), words (all in the subject), oldest_first, max_results (at most 50). Returns sha, date, subject. To call it, reply exactly like this (the \"tool\" field is always \"capability\"): {\"tool\":\"capability\",\"name\":\"repo-history.recent_commits\",\"arguments\":{\"subject_starts_with\":\"Merge task\",\"oldest_first\":true,\"max_results\":5}}"
+  },
+  {
+    "name": "repo-history.commit_files",
+    "definition_hash": "41031d93880769e596dd61752096b403cb90e4c3912928128e6f06812f51d5c7",
+    "max_calls": 20,
+    "line": "repo-history.commit_files: show one commit on agent-core main by its sha or a unique prefix of 7 or more characters: date, subject and the files it changed. To call it, reply exactly like this (the \"tool\" field is always \"capability\"): {\"tool\":\"capability\",\"name\":\"repo-history.commit_files\",\"arguments\":{\"sha\":\"06bc635\"}}"
+  }
+]

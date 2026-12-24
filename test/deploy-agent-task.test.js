@@ -209,15 +209,15 @@ test('agent-task --path refusals: bad characters and more than 10 before anythin
 
 test('agent-task --hand-merge: a new path may be missing on main; the grant takes tier high; it needs a --path; the summary shows request and hand merge lines', () => {
   const w = world();
-  const r = runTty(w, ['--id', 'build-one', '--hand-merge', '--path', 'mcp-servers/repo-history/', '--path', 'test/mcp-repo-history.test.js', GOAL]);
+  const r = runTty(w, ['--id', 'build-one', '--hand-merge', '--path', 'mcp-servers/next-server/', '--path', 'test/mcp-next-server.test.js', GOAL]);
   assert.equal(r.code, 0, r.out);
-  assert.match(r.out, /--path mcp-servers\/repo-history\/ is new \(not on main\)/);
+  assert.match(r.out, /--path mcp-servers\/next-server\/ is new \(not on main\)/);
   const g = JSON.parse(readFileSync(join(w.S, 'tasks', 'build-one', 'grant.json'), 'utf8'));
-  assert.deepEqual(g.scope.paths, ['mcp-servers/repo-history/', 'test/mcp-repo-history.test.js']); assert.deepEqual(g.allowed_risk_tiers, ['medium', 'high']);
+  assert.deepEqual(g.scope.paths, ['mcp-servers/next-server/', 'test/mcp-next-server.test.js']); assert.deepEqual(g.allowed_risk_tiers, ['medium', 'high']);
   assert.match(r.out, /^hand merge: PR 9/m); assert.match(r.out, /^request: repo-history: needs git log/m);
   // without the flag the same paths stop before a task exists
-  const w2 = world(); const r2 = runTty(w2, ['--id', 'build-two', '--path', 'mcp-servers/repo-history/', GOAL]);
-  assert.notEqual(r2.code, 0); assert.match(r2.out, /--path mcp-servers\/repo-history\/ is not on main/);
+  const w2 = world(); const r2 = runTty(w2, ['--id', 'build-two', '--path', 'mcp-servers/next-server/', GOAL]);
+  assert.notEqual(r2.code, 0); assert.match(r2.out, /--path mcp-servers\/next-server\/ is not on main/);
   const w3 = world(); const r3 = runTty(w3, ['--id', 'build-three', '--hand-merge', '--path', 'docs/merge-runbook.md', GOAL]);
   assert.notEqual(r3.code, 0); assert.match(r3.out, /hand_merge_unneeded/); assert.ok(!existsSync(join(w3.R, 'tasks', 'build-three')));
   const w4 = world(); const r4 = runTty(w4, ['--hand-merge', GOAL]);
