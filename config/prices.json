@@ -16,6 +16,10 @@
     "openrouter|openai/gpt-4.1-mini": {
       "input_micro_per_mtok": 400000,
       "output_micro_per_mtok": 1600000
+    },
+    "openrouter|openai/gpt-4.1": {
+      "input_micro_per_mtok": 2000000,
+      "output_micro_per_mtok": 8000000
     }
   }
 }
