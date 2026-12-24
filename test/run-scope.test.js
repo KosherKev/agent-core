@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { runTask, EXIT } from '../src/run/loop.js';
 import { makeTask, checkTask } from '../src/run/task.js';
 import { makeRunConfig } from '../src/run/config.js';
-import { makeToolbox, runBuilder, ScopeError, parseReply } from '../src/run/builder.js';
+import { makeToolbox, runBuilder, ScopeError, parseReply, hiddenWindows } from '../src/run/builder.js';
+import { makeRedactor } from '../src/builder-redact.js';
 import { checkScopeEntries, checkChanges, installTables, lockedEntries, entryTier, parseRaw, jsModes } from '../src/run/scope.js';
 import { makeEnv, startFakeGateway, toolReply, finalReply, baseDeps, git } from './run-fake-gateway.test.js';
 
@@ -175,9 +176,9 @@ test('end to end: a JS file that will not parse goes back once, then the run fai
     const r = await w2.run();
     assert.equal(r.exit, EXIT.OK, JSON.stringify(r.report.stop)); assert.deepEqual(r.report.changed_files, ['M src/knowledge/x.js']);
   } finally { await w2.done(); }
-  const badJson = toolReply({ tool: 'write_file', path: 'src/knowledge/data.json', content: '{"a":' });
+  const badJson = toolReply({ tool: 'write_file', path: 'src/knowledge/new.json', content: '{"a":' });
   const w3 = await scopedWorld(['src/knowledge/'], [badJson, finalReply(), finalReply()]);
-  try { const r = await w3.run(); assert.match(r.report.stop.detail, /data.json: not valid JSON/); assert.equal(w3.gw.count('pushBranch'), 0); } finally { await w3.done(); }
+  try { const r = await w3.run(); assert.match(r.report.stop.detail, /new.json: not valid JSON/); assert.equal(w3.gw.count('pushBranch'), 0); } finally { await w3.done(); }
 });
 
 test('end to end: refused before openRun when a path is missing on main; a write outside the scope ends the run with nothing pushed', async () => {
@@ -196,4 +197,64 @@ test('end to end: refused before openRun when a path is missing on main; a write
     const r = await w3.run();
     assert.equal(r.exit, EXIT.FAILED); assert.match(r.report.stop.detail, /finished_without_changing_a_file/); assert.equal(w3.gw.count('pushBranch'), 0);
   } finally { await w3.done(); }
+});
+
+test('scoped write_file only creates new files; a scratch run still rewrites its own file', () => {
+  const w = mkdtempSync(join(tmpdir(), 'wf-')); mkdirSync(join(w, 'docs', 'agent-scratch'), { recursive: true });
+  writeFileSync(join(w, 'docs', 'a.md'), 'keep\n');
+  const tb = makeToolbox({ workdir: w, scope: ['docs/'], scratchDir: 'docs/agent-scratch' });
+  assert.throws(() => tb.write_file('docs/a.md', 'gone\n'), /already exists; change it with replace_in_file/);
+  assert.equal(readFileSync(join(w, 'docs', 'a.md'), 'utf8'), 'keep\n');
+  symlinkSync('nowhere', join(w, 'docs', 'dangling.md'));
+  assert.throws(() => tb.write_file('docs/dangling.md', 'x'));
+  assert.match(tb.write_file('docs/b.md', 'new\n'), /wrote docs\/b.md/);
+  assert.throws(() => tb.write_file('docs/b.md', 'again\n'), /already exists/);
+  const sb = makeToolbox({ workdir: w, target: 'docs/agent-scratch/t.txt', scratchDir: 'docs/agent-scratch' });
+  sb.write_file('docs/agent-scratch/t.txt', 'one\n'); sb.write_file('docs/agent-scratch/t.txt', 'two\n');
+  assert.equal(readFileSync(join(w, 'docs', 'agent-scratch', 't.txt'), 'utf8'), 'two\n');
+});
+
+test('a hidden line is never written back; new text that only says [REDACTED] is fine; old text with [REDACTED] gets a hint', () => {
+  const w = mkdtempSync(join(tmpdir(), 'hd-')); mkdirSync(join(w, 'test'));
+  const real = "const cases = [FAKE_TOKEN, 'Bearer abcdefghijklmnop', 'password=hunter2'];\nassert.ok(out.includes('[REDACTED]'));\n// end\n";
+  writeFileSync(join(w, 'test', 's.test.js'), real);
+  const redact = makeRedactor(null);
+  assert.deepEqual(hiddenWindows(real, redact), ["FAKE_TOKEN, 'Bearer [REDACTED]', 'password=hunter2"]);
+  const tb = makeToolbox({ workdir: w, scope: ['test/'], redact });
+  // the W4 failure: the line as the model saw it, put back with the new test
+  assert.throws(() => tb.replace_in_file('test/s.test.js', '// end\n', "const cases = [FAKE_TOKEN, 'Bearer [REDACTED]', 'password=hunter2'];\n// end\n"), /copies a line whose secret-like part was hidden/);
+  assert.throws(() => tb.replace_in_file('test/s.test.js', "'Bearer [REDACTED]'", "'Bearer x'"), /shown to you as \[REDACTED\].*avoids those lines/);
+  assert.equal(readFileSync(join(w, 'test', 's.test.js'), 'utf8'), real, 'nothing changed');
+  // a new test whose expected output is [REDACTED] (what W4 needs) goes through
+  tb.replace_in_file('test/s.test.js', '// end\n', "assert.equal(scrub('sk_live_abc12345'), '[REDACTED]');\nassert.equal(scrub('x Bearer abcdefghij y'), 'x Bearer [REDACTED] y');\n// end\n");
+  assert.match(readFileSync(join(w, 'test', 's.test.js'), 'utf8'), /'Bearer abcdefghijklmnop'/, 'the hidden line is intact');
+});
+
+test('end to end, the W4 case: a whole-file rewrite of an existing test is refused, the model falls back to replace_in_file, the hidden line stays', async () => {
+  const testFile = "import x from 'y';\nconst cases = ['Bearer abcdefghijklmnop'];\nconst s = 'c\u00e9d\u2014e';\n// end\n";
+  const rewrite = toolReply({ tool: 'write_file', path: 'test/s.test.js', content: "import x from 'y';\nconst cases = ['Bearer [REDACTED]'];\nconst s = 'c\\u00E9d\\u2014e';\n// more\n" });
+  const add = toolReply({ tool: 'replace_in_file', path: 'test/s.test.js', old: '// end\n', new: "// end\nconst more = '[REDACTED]';\n" });
+  const read = toolReply({ tool: 'read_file', path: 'test/s.test.js' });
+  const w = await scopedWorld(['test/s.test.js'], [read, rewrite, add, finalReply()], { 'test/s.test.js': testFile });
+  try {
+    const r = await w.run();
+    assert.equal(r.exit, EXIT.OK, JSON.stringify(r.report.stop));
+    const toModel = w.gw.calls.filter((c) => c.method === 'modelCall').map((c) => c.params.messages.at(-1).content);
+    assert.ok(toModel.some((m) => /already exists; change it with replace_in_file/.test(m)), 'the model was told');
+    assert.ok(toModel.some((m) => m.includes("['Bearer [REDACTED]']")), 'the read showed the line redacted, as before');
+    assert.deepEqual(r.report.changed_files, ['M test/s.test.js']);
+    const committed = git(join(w.env.workdir_root, r.report.run_id), 'show', 'HEAD:test/s.test.js');
+    assert.equal(committed, `${testFile}const more = '[REDACTED]';`.trim(), 'only the added line; the Bearer line and the accents are as they were');
+  } finally { await w.done(); }
+});
+
+test('runBuilder hands its own redactor to the tools: a line hidden by the run secret is not written back either', async () => {
+  const w = mkdtempSync(join(tmpdir(), 'rs-')); mkdirSync(join(w, 'docs'));
+  writeFileSync(join(w, 'docs', 'a.md'), "key = 'zq-run-secret-77'; tail of line\n// end\n");
+  const task = { kind: 'scoped', scope: ['docs/'], target: null, goal: 'g', grant: { budget: { max_tool_calls: 10 } }, capabilities: [] };
+  const seen = [];
+  const list = [toolReply({ tool: 'replace_in_file', path: 'docs/a.md', old: '// end\n', new: "key = '[REDACTED]'; tail of line\n// end\n" }), finalReply()];
+  const r = await runBuilder({ workdir: w, task, config: { max_steps: 5, scratch_dir: 'docs/agent-scratch' }, redact: makeRedactor('zq-run-secret-77'), model: async (m) => { seen.push(m.at(-1).content); return { ok: true, ...list.shift() }; } });
+  assert.match(seen[1], /copies a line whose secret-like part was hidden/);
+  assert.equal(r.status, 'failed'); assert.equal(r.detail, 'finished_without_changing_a_file');
 });
