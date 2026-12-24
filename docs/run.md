@@ -84,6 +84,22 @@ The docs-search manifests and registry entries in `config/capabilities/` and `co
     docs-search.read_doc: read part of one Node.js 22 API doc by the path search_docs or list_docs gave you. arguments: {"path": "fs.md", "start_line": 1, "max_lines": 200}. At most 400 lines per call.
     docs-search.list_docs: list the Node.js 22 API doc files, optionally only those starting with a prefix. arguments: {"prefix": ""}.
 
+## Extension requests (asking for a capability)
+
+When a task needs something none of its tools give, the builder can file an extension request (`schemas/v1/extension-request.schema.json`, ADR-0002) with `{"tool":"request_capability","missing_capability":"<server or server.tool>","why":"...","proposed_approach":"...","scopes_wanted":[...],"undo_plan":{"reversal_steps":[...]}}`. The system prompt offers it on every run. The runner checks it against the schema and its caps (one request per run; lowercase name; each text at most 500 printable characters; at most 5 scopes; 1 to 10 undo steps). A bad request goes back to the model as an error. A good one ends the build: nothing is pushed, the request is written to the gateway ledger as a journal issue (category `improvement`, issue_kind `extension-request`) and to the report, and the run ends exit 1 with stop `needs_capability`. The agent-task summary shows its `request:` lines.
+
+A request is a proposal. Kevin decides; a yes starts a build task, nothing more (specs/extension-requests-spec.md).
+
+## Hand-merge tasks (a new MCP server)
+
+`agent-task --hand-merge --path mcp-servers/<id>/ --path test/mcp-<id>.test.js "<goal>"` makes a task whose paths may be risk tier `high`. New folders under `mcp-servers/` are tier `high` (no rule in `config/risk-tiers.json`), and the gateway never merges tier high, so such a run pushes, opens the pull request, gets CI and the overseer's review, and stops. When the only failing check is `risk_tier` at high, the run ends exit 0 with outcome `ready_for_hand_merge` and a `hand merge:` line; any other failing check is `not_eligible` as usual. A hand-merge task may name paths that are not on main yet (the new folder and test), but every part of them that exists must be a real directory. Locked, agent-read and scratch paths stay refused, and `--hand-merge` with no tier-high path is refused (`hand_merge_unneeded`).
+
+`mcp-servers/docs-search/` is locked; other server folders are not, until their pin PR locks them. `test/mcp-servers-rules.test.js` (locked) checks every folder under `mcp-servers/` in CI: imports only from `node:fs`, `node:path`, `node:readline`, `node:crypto`, `node:url`, `node:process` and `./` files; no child processes, network modules, `fetch`, `eval`, `new Function`, `require` or dynamic `import()`; no dependencies or install scripts; only `.mjs`, `.js`, `.cjs`, `.json` and `.md` files, no symlinks. It is a lexical check; the server's sandbox (one uid, no network, read-only code) is what enforces the rules at run time.
+
+After Kevin reads and hand-merges a server, adding it is by hand, on the Linux host: make its user (one uid per server), `deploy/mcp/install-server.sh install` from the merge commit's tree, `egress-on`, list its tools through the host and compute each definition hash, then a locked pin PR adds `config/capabilities/<id>/*.json`, its `config/trust-registry.json` entries (`approved_by: kevin`), its pins in `test/capability-config.test.js` and its folder to the lock list. After that PR is merged and its tree installed, the run config's `capabilities` gets one line per tool (a guarded edit, backup first). Rolling back is installing the previous tree: the registry is read from the install tree, and the old server code stays under `/opt/agent-mcp/<id>/<commit>/`.
+
+agent-task writes a commit history export for the repo-history capability when `/opt/agent-docs/agent-core-history/` exists (made root-owned by hand): after its fetch, `git log --diff-merges=first-parent --format='commit %H %cs %s' --name-status` of main into `history.txt` there (0644, at most 5 MB, replaced atomically). A failure leaves the old file and stops nothing.
+
 ## Exit codes
 
 | Code | Meaning |
