@@ -7,6 +7,7 @@ const PATTERNS = [
   [/-----BEGIN[\s\S]*?(?:-----END[^-]*-----|$)/g, REDACTED],
   [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, `Bearer ${REDACTED}`],
   [/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}/g, REDACTED],
+  [/\b(?:sk|rk)_(live|test)_[A-Za-z0-9]{8,12}/g, REDACTED],
   [/\bgh[pousr]_[A-Za-z0-9]{8,}/g, REDACTED],
   [/\bgithub_pat_[A-Za-z0-9_]{10,}/g, REDACTED],
   [/\bxox[abprs]-[A-Za-z0-9-]{8,}/g, REDACTED],
