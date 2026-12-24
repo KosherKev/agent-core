@@ -77,9 +77,11 @@ test('package.json and package-lock.json: no dependencies at all', () => {
 
 test('the server folder and these tests are locked paths, in the lock list and CODEOWNERS', () => {
   const locked = guard.parseLocked(readFileSync(join(repo, '.github', 'locked-paths.txt'), 'utf8'));
-  for (const p of ['mcp-servers/docs-search/server.mjs', 'mcp-servers/docs-search/package-lock.json', 'mcp-servers/other/x.js', 'test/docs-search.test.js', 'test/mcp-deploy.test.js']) assert.equal(guard.isLocked(p, locked), true, p);
+  for (const p of ['mcp-servers/docs-search/server.mjs', 'mcp-servers/docs-search/package-lock.json', 'test/docs-search.test.js', 'test/mcp-deploy.test.js']) assert.equal(guard.isLocked(p, locked), true, p);
+  // N5: a new server folder is not locked (an agent may write it; it is tier high, so only a human merges it); its pin PR locks it
+  assert.equal(guard.isLocked('mcp-servers/other/x.js', locked), false);
   const owners = readFileSync(join(repo, '.github', 'CODEOWNERS'), 'utf8');
-  for (const p of ['/mcp-servers/ @KosherKev', '/test/docs-search.test.js @KosherKev', '/test/mcp-deploy.test.js @KosherKev']) assert.ok(owners.split('\n').includes(p), p);
+  for (const p of ['/mcp-servers/docs-search/ @KosherKev', '/test/docs-search.test.js @KosherKev', '/test/mcp-deploy.test.js @KosherKev']) assert.ok(owners.split('\n').includes(p), p);
 });
 
 test('config/capability-scopes.json holds docs:read:corpus', () => {
