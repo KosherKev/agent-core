@@ -24,10 +24,12 @@ Signs: `agent merge:report` prints `*** UNKNOWN MERGE OUTCOME: run <id> ...`; `r
 
 ## Reverting a merge by hand
 The gateway cannot revert. It has no revert method, no new git write path and no branch deletion, and a revert of a change to locked paths needs the operator. Do it yourself:
-1. Find the merge commit: `agent merge:report` prints `merge_commit_sha` (and `prev_main_sha`, the tip before it) for each live merge; an operator-resolved merge shows the sha you supplied with `(operator-supplied)`.
-2. On a fresh branch from the current main: `git fetch origin && git switch -c revert-<short-sha> origin/main && git revert -m 1 <merge_commit_sha>`. (`-m 1` keeps the first parent, the main line, which the gateway verified.)
-3. Push the branch and open a pull request. Let the required checks run (`tests`, `protect-locked-paths`).
-4. Merge it as an operator: when the revert touches locked paths the guard fails and an operator with bypass merges it. Never through the gateway.
+1. Find the merge: `agent merge:report` prints `merge_commit_sha` (and `prev_main_sha`, the tip before it) for each live merge; an operator-resolved merge shows the sha you supplied with `(operator-supplied)`.
+2. Get the plan (N6): `agent merge:revert-plan <run_id>` (gateway user, read only). It checks on GitHub that the pull request is merged with exactly the recorded merge commit, lists how many files the merge changed and whether any is locked on main today, and prints the exact commands below with the verified sha. It writes nothing. If it refuses, stop and find out why before reverting anything.
+3. On a fresh branch from the current main: `git fetch origin && git switch -c revert-<short-sha> origin/main && git revert --no-edit -m 1 <merge_commit_sha>`. (`-m 1` keeps the first parent, the main line, which the gateway verified.) Note the revert commit: `git rev-parse HEAD`.
+4. Push the branch and open a pull request. Let the required checks run (`tests`, `protect-locked-paths`).
+5. Merge it with a merge commit: when the revert touches locked paths the guard fails and an operator with bypass merges it. Never through the gateway.
+6. Tell the gateway (N6): `agent merge:note <run_id> --reverted-by <the revert commit sha>`. It checks on GitHub that the commit's message says "This reverts commit <the merge commit>", that it comes after the merge, and that it is on the default branch, then adds a `revert_note` line to the run's merge log. `merge:report` then prints `REVERTED by <sha> (verified)` on that live merge. The merge still counts against that day's cap (it happened). Nothing is written if a check fails or GitHub cannot be reached.
 
 ## Judging a decision
 Call `requestMerge` only after the required checks have completed. A call made while CI is still running reports `not_completed: tests` on the `checks` check; the check is right, and the decision means something only once `tests` and `protect-locked-paths` have finished.

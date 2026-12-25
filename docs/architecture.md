@@ -60,7 +60,7 @@ Sources: `docs/gateway.md` ("Trust boundary", "What doctor can and cannot prove"
 6. **Review.** `requestReview` asks the overseer about the pushed head and the approved spec. Code owner: `src/gateway/overseer.js`. Record: `<run_id>.reviews.jsonl` and `overseer-spend.jsonl`.
 7. **Decision.** `requestMerge` evaluates the eight checks. Code owner: `src/gateway/merge.js`, with `src/gateway/lockpaths.js`, `src/gateway/risk.js` and `src/gateway/context-paths.js`. Record: a `requestMerge` line in `<run_id>.merges.jsonl`.
 8. **Merge or refusal.** In `off` and `dry_run` the decision is the end. In `live` for a listed repo with no hold and under the cap, `liveMerge` runs its second decision, `merge_attempt`, the merge call and `merge_result` (above). Code owner: `src/gateway/merge.js`. Record: `merge_attempt` and `merge_result` lines in `<run_id>.merges.jsonl`. A refusal is returned with a code and, for a decision, a logged line.
-9. **Afterwards.** The gateway user reads `agent merge:report`, resolves any unknown outcome with `agent merge:resolve`, and reverts by hand if needed; the gateway has no revert.
+9. **Afterwards.** The gateway user reads `agent merge:report`, resolves any unknown outcome with `agent merge:resolve`, and reverts by hand if needed (`agent merge:revert-plan` prints the commands, `agent merge:note` records the revert after checking it on GitHub); the gateway has no revert.
 
 Sources: `src/gateway/api.js`, `src/gateway/merge.js`, `src/gateway/push.js`, `src/gateway/runs.js`, `docs/gateway.md`, `docs/overseer.md`, `docs/merge-runbook.md`.
 
@@ -91,6 +91,7 @@ Sources: `src/gateway/config.js`, `src/gateway/api.js`, `docs/gateway.md` ("Mode
 - Linux is the target. On macOS `fsync` does not force a full flush to the drive. The runtime requirement is Node 22 or later.
 - The merge path has been exercised against fakes in tests; real-GitHub and Linux proofs are recorded in `docs/gateway.md` and `LOG.md` only where they were run. The gateway uses the synchronous merge endpoint, which does not support merge queues; GitHub's asynchronous merge API is not used.
 - The gateway never reverts a merge; a revert is a manual step described in `docs/merge-runbook.md`.
+- A capability can be switched off at once with `agent capability:disable` (a gateway-owned holds file; calls are refused before anything is reserved or sent) and rolled back to an earlier pinned version with `install-server.sh activate`; see `docs/capability-runbook.md`.
 - Egress control for the runner is the host's job and is not checked by agent-core.
 
 Sources: `docs/overseer.md`, `docs/gateway.md` ("Durability caveat", "What it does not do yet"), `docs/merge-runbook.md`, `docs/DEPLOY-egress.md`, `LOG.md`.
