@@ -16,7 +16,7 @@ import process from 'node:process';
 export const ROOT_PREFIX = '/opt/agent-docs/';
 export const HISTORY_FILE = 'history.txt';
 export const PROTOCOLS = Object.freeze(['2025-06-18', '2025-03-26']);
-export const SERVER_INFO = Object.freeze({ name: 'repo-history', version: '1.1.0' });
+export const SERVER_INFO = Object.freeze({ name: 'repo-history', version: '1.0.0' });
 export const LIMITS = Object.freeze({
   historyBytes: 5000000, // a bigger history.txt is refused (agent-task writes at most this)
   reply: 60000, // bytes of the JSON tools/call result; under the registry's max_result_bytes (65536)
@@ -28,7 +28,6 @@ export const LIMITS = Object.freeze({
 
 const PREFIX_RE = /^(?!\/)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$/;
 const SHA_RE = /^[0-9a-f]{7,40}$/;
-const DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const COMMIT_RE = /^commit ([0-9a-f]{40}) (\d{4}-\d{2}-\d{2})(?: (.*))?$/;
 const FILE_RE = /^([A-Z])[0-9]{0,3}\t([^\t]+)(?:\t([^\t]+))?$/;
 
@@ -36,15 +35,13 @@ const FILE_RE = /^([A-Z])[0-9]{0,3}\t([^\t]+)(?:\t([^\t]+))?$/;
 export const TOOLS = Object.freeze([
   {
     name: 'recent_commits',
-    description: 'List commits on main, newest first (or oldest first with oldest_first): the history of the agent-core repository. Optional path_prefix keeps commits that changed a file under it; optional subject_starts_with keeps commits whose subject starts with that text (literal, case-sensitive); optional words keeps commits whose subject holds every word (literal, not case-sensitive, at most 8); optional since and until (YYYY-MM-DD, both inclusive) keep commits dated in that range. Returns sha, date and subject, up to max_results.',
+    description: 'List commits on main, newest first (or oldest first with oldest_first): the history of the agent-core repository. Optional path_prefix keeps commits that changed a file under it; optional subject_starts_with keeps commits whose subject starts with that text (literal, case-sensitive); optional words keeps commits whose subject holds every word (literal, not case-sensitive, at most 8). Returns sha, date and subject, up to max_results.',
     inputSchema: {
       type: 'object',
       properties: {
         path_prefix: { type: 'string', pattern: PREFIX_RE.source, maxLength: 200, description: 'A repo path or folder, for example docs/ or src/run/loop.js.' },
         subject_starts_with: { type: 'string', minLength: 1, maxLength: 200, description: 'A commit matches when its subject starts with this exact text, for example Merge task.' },
         words: { type: 'string', minLength: 1, maxLength: 200, description: 'Words separated by spaces; a commit matches when its subject holds every word.' },
-        since: { type: 'string', pattern: DATE_RE.source, description: 'Keep commits dated on or after this day, YYYY-MM-DD.' },
-        until: { type: 'string', pattern: DATE_RE.source, description: 'Keep commits dated on or before this day, YYYY-MM-DD.' },
         oldest_first: { type: 'boolean', default: false, description: 'List the oldest matching commits first.' },
         max_results: { type: 'integer', minimum: 1, maximum: 50, default: 20 },
       },
@@ -148,7 +145,7 @@ function fit(payload, key) {
 const under = (path, prefix) => path === prefix || path.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`);
 
 function recentCommits(commits, args) {
-  if (!Object.keys(args).every((k) => ['path_prefix', 'subject_starts_with', 'words', 'since', 'until', 'oldest_first', 'max_results'].includes(k))) return fail(ERR.args);
+  if (!Object.keys(args).every((k) => k === 'path_prefix' || k === 'subject_starts_with' || k === 'words' || k === 'oldest_first' || k === 'max_results')) return fail(ERR.args);
   const max = has(args, 'max_results') ? args.max_results : 20;
   if (!isInt(max, 1, 50)) return fail(ERR.args);
   const oldest = has(args, 'oldest_first') ? args.oldest_first : false;
@@ -169,13 +166,7 @@ function recentCommits(commits, args) {
     words = args.words.toLowerCase().split(/\s+/).filter((w) => w !== '');
     if (words.length < 1 || words.length > LIMITS.words) return fail(ERR.words);
   }
-  let since = null; let until = null;
-  if (has(args, 'since')) { if (typeof args.since !== 'string' || !DATE_RE.test(args.since)) return fail(ERR.args); since = args.since; }
-  if (has(args, 'until')) { if (typeof args.until !== 'string' || !DATE_RE.test(args.until)) return fail(ERR.args); until = args.until; }
   const hits = commits.filter((c) => {
-    // dates are YYYY-MM-DD, so string order is date order
-    if (since !== null && c.date < since) return false;
-    if (until !== null && c.date > until) return false;
     if (starts !== null && !c.subject.startsWith(starts)) return false;
     if (words.length && !words.every((w) => c.subject.toLowerCase().includes(w))) return false;
     if (prefix !== null && !c.files.some((f) => under(f.path, prefix) || (f.from !== undefined && under(f.from, prefix)))) return false;

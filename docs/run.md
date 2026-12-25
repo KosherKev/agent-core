@@ -84,7 +84,7 @@ The docs-search manifests and registry entries in `config/capabilities/` and `co
     docs-search.read_doc: read part of one Node.js 22 API doc by the path search_docs or list_docs gave you. arguments: {"path": "fs.md", "start_line": 1, "max_lines": 200}. At most 400 lines per call.
     docs-search.list_docs: list the Node.js 22 API doc files, optionally only those starting with a prefix. arguments: {"prefix": ""}.
 
-The repo-history manifests and registry entries (`config/capabilities/repo-history/`, scope `repo:read:history`) are pinned to the server's own commit: `22b9247` for 1.0 (the server's hand merge, N5 proof E3), `8ba24ba` for 1.1 (adds `since` and `until`, N6); its folder and test are locked. Rolling back to 1.0 is in docs/capability-runbook.md. Its run-config lines are in `deploy/mcp/run-config-lines/repo-history.json`, which the guarded edit in proof/extension-requests E5 adds to the VM run config. `history.txt` is written by agent-task (below).
+The repo-history manifests and registry entries (`config/capabilities/repo-history/`, scope `repo:read:history`) are pinned to main commit `22b9247` (the server's hand merge, N5 proof E3); its folder and test are locked. Its run-config lines are in `deploy/mcp/run-config-lines/repo-history.json`, which the guarded edit in proof/extension-requests E5 adds to the VM run config. `history.txt` is written by agent-task (below).
 
 ## Extension requests (asking for a capability)
 

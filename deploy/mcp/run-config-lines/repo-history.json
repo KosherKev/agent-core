@@ -1,9 +1,9 @@
 [
   {
     "name": "repo-history.recent_commits",
-    "definition_hash": "e0b785214fdf35f50e1f3535aa63d441ba202a4420235ba72a33b48243d69147",
+    "definition_hash": "f9393e6a6d012e166a175263dd2d1b94b93e8427f4884dc6a70da2465e378e65",
     "max_calls": 20,
-    "line": "repo-history.recent_commits: list commits on agent-core main, newest first. Optional: path_prefix, subject_starts_with (exact start of the subject), words (all in the subject), since and until (YYYY-MM-DD, inclusive), oldest_first, max_results (at most 50). To call it, reply exactly like this (the \"tool\" field is always \"capability\"): {\"tool\":\"capability\",\"name\":\"repo-history.recent_commits\",\"arguments\":{\"subject_starts_with\":\"Merge task\",\"since\":\"2026-12-20\",\"max_results\":5}}"
+    "line": "repo-history.recent_commits: list commits on agent-core main, newest first. Optional: path_prefix (file or folder), subject_starts_with (exact start of the subject), words (all in the subject), oldest_first, max_results (at most 50). Returns sha, date, subject. To call it, reply exactly like this (the \"tool\" field is always \"capability\"): {\"tool\":\"capability\",\"name\":\"repo-history.recent_commits\",\"arguments\":{\"subject_starts_with\":\"Merge task\",\"oldest_first\":true,\"max_results\":5}}"
   },
   {
     "name": "repo-history.commit_files",
