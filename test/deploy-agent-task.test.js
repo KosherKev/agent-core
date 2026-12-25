@@ -46,7 +46,7 @@ if (a[0] === 'run') { console.log('agent run: merged (exit ${runExit})'); consol
   // the state line the script parses comes from its own node snippet; a stub node prints the scripted line for that one call
   const realNode = process.execPath;
   sh('node', `if [ "$1" = --input-type=module ] && [[ "$3" == *mergelog.js* ]]; then ${stateError === 'merge' ? 'echo error=merge_records' : `echo "${state}"`}; exit 0; fi\nexec "${realNode}" "$@"`);
-  const env = { PATH: `${bin}:/usr/bin:/bin`, AGENT_TASK_HISTORY_DIR: join(d, 'history'), AGENT_TASK_INSTALL: I, AGENT_TASK_NODE: join(bin, 'node'), AGENT_TASK_HOME: H, AGENT_TASK_RUNNER_ROOT: R, AGENT_TASK_STATE: S, HOME: d };
+  const env = { PATH: `${bin}:/usr/bin:/bin`, AGENT_TASK_HISTORY_DIR: join(d, 'history'), AGENT_TASK_RUNS_DIR: join(d, 'runs'), AGENT_TASK_INSTALL: I, AGENT_TASK_NODE: join(bin, 'node'), AGENT_TASK_HOME: H, AGENT_TASK_RUNNER_ROOT: R, AGENT_TASK_STATE: S, HOME: d };
   return { d, I, R, S, log, env, lines: () => readFileSync(log, 'utf8').split('\n').filter(Boolean) };
 }
 const q = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -238,4 +238,38 @@ test('agent-task writes the history export for repo-history only when its folder
   // a symlinked folder is never written through
   const w3 = world(); mkdirSync(join(w3.d, 'elsewhere')); symlinkSync(join(w3.d, 'elsewhere'), join(w3.d, 'history'));
   assert.equal(runTty(w3, ['--id', 'link-hist', GOAL]).code, 0); assert.ok(!existsSync(join(w3.d, 'elsewhere', 'history.txt')));
+});
+
+test('agent-task writes the runs export for run-history only when its folder exists, as the runner, before the task is made', () => {
+  const w = world();
+  assert.equal(runTty(w, ['--id', 'no-runs', GOAL]).code, 0);
+  assert.ok(!existsSync(join(w.d, 'runs')), 'no folder, nothing written');
+  const w2 = world(); mkdirSync(join(w2.d, 'runs'));
+  // the runner's reports: workdir_root defaults to AGENT_HOME/runs-work, so <H>/runs-work/reports; goals from <R>/tasks/<id>/task.json
+  const rep = join(w2.d, 'home', 'runs-work', 'reports'); mkdirSync(rep, { recursive: true });
+  const old = { run_id: 'run-old', task_id: 'old-task', outcome: 'blocked', exit: 3, started_at: '2026-12-21T09:00:00.000Z', review: { verdict: 'block', reasons: ['too wide'] }, calls: [{ prompt: 'PROMPT TEXT' }], decisions: [] };
+  const nu = { run_id: 'run-new', task_id: 'new-task', outcome: 'merged', exit: 0, started_at: '2026-12-24T09:00:00.000Z', merge: { merged: true, pr: 140, merge_commit_sha: 'd'.repeat(40) }, decisions: [] };
+  writeFileSync(join(rep, 'run-old.json'), JSON.stringify(old)); writeFileSync(join(rep, 'run-new.json'), JSON.stringify(nu));
+  mkdirSync(join(w2.R, 'tasks', 'old-task')); writeFileSync(join(w2.R, 'tasks', 'old-task', 'task.json'), JSON.stringify({ goal: 'Tidy the runbook' }));
+  const r = runTty(w2, ['--id', 'with-runs', GOAL]);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /runs: .*runs\.jsonl \(2 runs\)/);
+  const lines = readFileSync(join(w2.d, 'runs', 'runs.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(lines.map((l) => l.run_id), ['run-new', 'run-old']);
+  assert.equal(lines[0].pr, 140); assert.equal(lines[0].merged, true); assert.equal(lines[1].goal, 'Tidy the runbook'); assert.deepEqual(lines[1].review.reasons, ['too wide']);
+  assert.ok(!readFileSync(join(w2.d, 'runs', 'runs.jsonl'), 'utf8').includes('PROMPT TEXT'));
+  const L = w2.lines();
+  const exp = L.findIndex((l) => /runexport\.js/.test(l));
+  assert.match(L.slice(0, exp).filter((l) => /^runuser /.test(l)).at(-1), /^runuser agentrun env /, 'run as the runner, not root');
+  assert.ok(exp > L.findIndex((l) => /fetch -q --no-tags/.test(l)), 'after the fetch');
+  assert.ok(exp < L.findIndex((l) => /makeTask/.test(l)), 'before the task is made, so the new run is not in it');
+  // a symlinked folder is never written through
+  const w3 = world(); mkdirSync(join(w3.d, 'elsewhere')); symlinkSync(join(w3.d, 'elsewhere'), join(w3.d, 'runs'));
+  assert.equal(runTty(w3, ['--id', 'link-runs', GOAL]).code, 0); assert.ok(!existsSync(join(w3.d, 'elsewhere', 'runs.jsonl')));
+  // a failed export keeps the old file and stops nothing
+  const w4 = world(); mkdirSync(join(w4.d, 'runs')); writeFileSync(join(w4.d, 'runs', 'runs.jsonl'), 'OLD\n');
+  // the runner's export step fails (here: runuser refuses that one command)
+  writeFileSync(join(w4.d, 'bin', 'runuser'), `#!/bin/bash\n[ "$1" = -u ] && [ "$3" = -- ] || exit 90\nu="$2"; shift 3\necho "runuser $u $*" >>"${w4.log}"\ncase "$*" in *runexport.js*) exit 1 ;; esac\nexec "$@"\n`);
+  const r4 = runTty(w4, ['--id', 'bad-runs', GOAL]);
+  assert.equal(r4.code, 0, r4.out); assert.match(r4.out, /runs: not written/); assert.equal(readFileSync(join(w4.d, 'runs', 'runs.jsonl'), 'utf8'), 'OLD\n'); assert.ok(!existsSync(join(w4.d, 'runs', '.runs.jsonl.new')));
 });

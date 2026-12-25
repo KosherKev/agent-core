@@ -296,6 +296,10 @@
       "path": "src/run/report.js"
     },
     {
+      "name": "run/runexport",
+      "path": "src/run/runexport.js"
+    },
+    {
       "name": "run/scope",
       "path": "src/run/scope.js"
     },

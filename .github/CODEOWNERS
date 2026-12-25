@@ -35,6 +35,7 @@
 /test/gateway-tools.test.js @KosherKev
 /test/gateway-one-run.test.js @KosherKev
 /test/deploy-agent-task.test.js @KosherKev
+/test/run-export.test.js @KosherKev
 /test/mcp-servers-rules.test.js @KosherKev
 /test/mcp-repo-history.test.js @KosherKev
 /schemas/ @KosherKev

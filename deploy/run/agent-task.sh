@@ -31,6 +31,7 @@ GWU=agentgw; RUNU=agentrun
 USAGE='usage: agent-task [--id <task-id>] [--hand-merge] [--path <file or dir/> ...] "<goal>"'
 ID=''; GOAL=''; PATHS=(); HAND=0
 HX="${AGENT_TASK_HISTORY_DIR:-/opt/agent-docs/agent-core-history}"
+RX="${AGENT_TASK_RUNS_DIR:-/opt/agent-docs/agent-core-runs}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --id) [ $# -ge 2 ] || die "$USAGE"; ID="$2"; shift 2 ;;
@@ -113,6 +114,19 @@ if [ -d "$HX" ] && [ ! -L "$HX" ]; then
      && [ "$(wc -c <"$HX/.history.txt.new")" -le 5000000 ]; then
     chmod 0644 "$HX/.history.txt.new"; mv -f "$HX/.history.txt.new" "$HX/history.txt"; say "history: $HX/history.txt ($(grep -c '^commit ' "$HX/history.txt") commits)"
   else rm -f "$HX/.history.txt.new"; say "history: not written (git log failed or over 5 MB); the old file stays"; fi
+fi
+
+# the runs export for the run-history capability (N7): written only when its folder exists (made root-owned by hand at install). The runner,
+# which owns the reports, reads them and prints one cleaned JSON line per earlier run, newest first (src/run/runexport.js: no diffs, prompts,
+# model replies, tokens, spend or paths); root only checks the size and writes the file. This run is not in it yet. A failure here stops nothing.
+if [ -d "$RX" ] && [ ! -L "$RX" ]; then
+  if runuser -u "$RUNU" -- env HOME=/home/agentrun AGENT_HOME="$H" AGENT_RUN_CONFIG="$R/run-config.json" AGENT_TASK_I="$I" AGENT_TASK_TASKS="$R/tasks" "$N" --input-type=module -e '
+       const e = process.env; const { join } = await import("node:path");
+       const c = (await import(e.AGENT_TASK_I + "/src/run/config.js")).loadRunConfig();
+       process.stdout.write((await import(e.AGENT_TASK_I + "/src/run/runexport.js")).exportRuns({ reportsDir: join(c.workdir_root, "reports"), tasksDir: e.AGENT_TASK_TASKS }).text);' >"$RX/.runs.jsonl.new" \
+     && [ "$(wc -c <"$RX/.runs.jsonl.new")" -le 2000000 ]; then
+    chmod 0644 "$RX/.runs.jsonl.new"; mv -f "$RX/.runs.jsonl.new" "$RX/runs.jsonl"; say "runs: $RX/runs.jsonl ($(wc -l <"$RX/runs.jsonl") runs)"
+  else rm -f "$RX/.runs.jsonl.new"; say "runs: not written (the export failed or is over 2 MB); the old file stays"; fi
 fi
 
 # ---- 3. the task, made by the runner ----
