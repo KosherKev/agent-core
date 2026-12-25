@@ -18,6 +18,7 @@ import { gatherFacts, evaluate, latestPush, recordMerge, buildPrBody, prTitle, l
 import { readHold } from './mergelog.js';
 import { loadRiskTable } from './risk.js';
 import { loadContextPaths } from './context-paths.js';
+import { readCapHolds, heldFor } from './capholds.js';
 import { buildMessages, parseVerdict, reasonShape, diffText, runnerProviders, recordReview, readReviews, readClears, countedReviews, overseerCheck, readGrantSpec, createOverseerSpend, worstCase, sha256, capabilityCallRecord, MAX_CAPABILITY_CALLS_KEPT, MAX_CAPABILITY_CALLS_SHOWN, MAX_TOKENS } from './overseer.js';
 
 
@@ -190,6 +191,12 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
    */
   const capCall = async (r, p, canon, fp, st) => {
     const g = r.grant;
+    // 3b. the capability holds (N6 K2): a server or tool switched off by the gateway user is refused before anything is reserved or sent.
+    // An unreadable holds file refuses every capability call (fail closed); only a missing file means none.
+    const hs = readCapHolds(config.home);
+    if (!hs.ok) throw capErr('capability_disabled', 'the capability holds file on the gateway cannot be read; every capability call is refused until the gateway user fixes it (agent capability:list)');
+    const held = heldFor(hs.holds, p.capability);
+    if (held) throw capErr('capability_disabled', `this capability is switched off on the gateway (${held.target === p.capability ? 'this tool' : 'its whole server'}); refusing without connecting`);
     // 4. the grant lists this capability with this hash, and its call limit is not used up (read only; enforced again at the reservation)
     if (g.schema_version !== '2' || !Array.isArray(g.capabilities)) throw capErr('capability_not_granted', 'the grant of this run lists no capabilities (it is not a v2 grant); refusing');
     const listed = g.capabilities.find((c) => c.name === p.capability);

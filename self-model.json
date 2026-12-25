@@ -72,6 +72,14 @@
       "path": "src/gateway/capability.js"
     },
     {
+      "name": "gateway/capcli",
+      "path": "src/gateway/capcli.js"
+    },
+    {
+      "name": "gateway/capholds",
+      "path": "src/gateway/capholds.js"
+    },
+    {
       "name": "gateway/cli",
       "path": "src/gateway/cli.js"
     },
@@ -158,6 +166,10 @@
     {
       "name": "gateway/push",
       "path": "src/gateway/push.js"
+    },
+    {
+      "name": "gateway/revertcli",
+      "path": "src/gateway/revertcli.js"
     },
     {
       "name": "gateway/reviewcli",

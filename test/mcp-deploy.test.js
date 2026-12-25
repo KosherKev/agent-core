@@ -119,3 +119,25 @@ test('without a third argument the server gets none, as before', { skip: !linux 
     c.destroy();
   } finally { s.stop(); }
 });
+
+// ---- install-server.sh activate (N6 K4: version rollback to a commit folder that is already installed) ----
+test('install-server.sh activate: documented; takes no --tree; needs the commit folder install made; copies nothing; restarts the socket', () => {
+  assert.equal(bash(`bash -n ${JSON.stringify(join(MCP, 'install-server.sh'))}`).status, 0);
+  assert.match(INSTALL, /^#   install-server\.sh activate --id <server_id> --uid <uid> --entry <file> --manifest <manifest\.json>$/m);
+  assert.match(INSTALL, /^\s+install\|activate\) ;;$/m);
+  assert.match(INSTALL, /\[ -z "\$TREE" \] \|\| die "activate takes no --tree/);
+  // the folder is the manifest's pinned commit, under the fixed root; it must already exist, root-owned, nothing writable
+  assert.match(INSTALL, /DEST="\/opt\/agent-mcp\/\$ID\/\$COMMIT"\nif \[ "\$cmd" = activate \]; then/);
+  assert.match(INSTALL, /\[ -d "\$DEST" \] && \[ ! -L "\$DEST" \] \|\| die "\$DEST is not installed; activate only switches to a commit folder that install made"/);
+  assert.match(INSTALL, /find "\$DEST" \\\( ! -user root -o \\\( ! -type l -perm \/022 \\\) \\\) -print -quit\)" \] \|\| die "everything under \$DEST must be root-owned/);
+  // the lockfile check runs for both commands, after TREE is the installed folder
+  const act = INSTALL.indexOf('TREE="$DEST"'); const lock = INSTALL.indexOf('LOCK_SHA=$(sha256sum "$TREE/$LOCKFILE"');
+  assert.ok(act > 0 && lock > act, 'activate sets TREE before the lockfile check');
+  // the copy and the "already exists" refusal are inside the install-only block
+  const instOnly = INSTALL.indexOf('if [ "$cmd" = install ]; then\n[ -e "$DEST" ]'); const elseAct = INSTALL.indexOf('echo "activating server');
+  assert.ok(instOnly > 0 && elseAct > instOnly);
+  const block = INSTALL.slice(instOnly, elseAct);
+  assert.match(block, /cp -R --no-dereference/); assert.match(block, /mv "\$DEST\.tmp" "\$DEST"/);
+  assert.doesNotMatch(INSTALL.slice(elseAct, INSTALL.indexOf('render() {')), /cp |mv |rm /, 'activate copies, moves and removes nothing');
+  assert.match(INSTALL, /systemctl stop "agent-mcp-\$ID\.service" \|\| true\n  systemctl enable "agent-mcp-\$ID\.socket"\n  systemctl restart "agent-mcp-\$ID\.socket"/);
+});

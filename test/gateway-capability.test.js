@@ -18,6 +18,7 @@ import { tempHome, approveAllIn, makeGrant, writeSpecFor, startMock, chatOk, FRE
 import { startFakeGithub, goodWorld, TOKEN, HEAD, TIP, REPO, FUTURE } from './gateway-fake-github.js';
 import { createSpendSink, parsePriceTable } from '../src/grant/index.js';
 import { makeRedactor } from '../src/gateway/credentials.js';
+import { writeCapHolds, holdsPath } from '../src/gateway/capholds.js';
 
 // call_capability (build spec PR B 4.4) against a fake MCP server: a real Unix socket in a temp dir, scripted per connection.
 // Ownership is faked through mcphost's injectable lstat; everything else (ledger, run file, alerts) is real, under a temp AGENT_HOME.
@@ -208,6 +209,10 @@ refusedCase('a manifest with a credential', { setupOpts: { manifest: { credentia
 refusedCase('a manifest that calls itself builtin', { setupOpts: { manifest: { origin: { kind: 'builtin' } } }, code: 'capability_denied' });
 refusedCase('a risk tier the grant does not allow', { grant: () => v2Grant(undefined, { allowed_risk_tiers: ['medium'] }), code: 'capability_denied' });
 refusedCase('a scope outside the vocabulary', { setupOpts: { manifest: { scopes: ['mcp:read:elsewhere'] }, entry: { approved_scopes: ['mcp:read:elsewhere'] } }, code: 'capability_denied' });
+// N6 capability holds: refused before the registry, the reservation and any connection
+refusedCase('a hold on the whole server (N6)', { prep: (env) => writeCapHolds(env.home, [{ target: 'stub', reason: 'drill', ts: '2026-12-25T00:00:00Z' }]), code: 'capability_disabled' });
+refusedCase('a hold on this tool (N6)', { prep: (env) => writeCapHolds(env.home, [{ target: NAME, reason: 'drill', ts: '2026-12-25T00:00:00Z' }]), code: 'capability_disabled' });
+refusedCase('an unreadable holds file refuses every call (N6, fail closed)', { prep: (env) => writeFileSync(holdsPath(env.home), '{not json'), code: 'capability_disabled' });
 refusedCase('arguments against the input schema', { params: { arguments: { text: 5 } }, code: 'bad_arguments' });
 refusedCase('arguments over 64 KiB', { params: { arguments: { text: 'x'.repeat(66000) } }, code: 'bad_arguments' });
 refusedCase('an input schema that does not compile', { setupOpts: { tool: { ...TOOL, inputSchema: { $ref: 'https://example.invalid/schema.json' } } }, grant: () => v2Grant([{ name: NAME, definition_hash: definitionHash({ ...TOOL, inputSchema: { $ref: 'https://example.invalid/schema.json' } }), max_calls: 2 }]), params: { definition_hash: definitionHash({ ...TOOL, inputSchema: { $ref: 'https://example.invalid/schema.json' } }) }, code: 'capability_denied' });
@@ -555,4 +560,18 @@ test('N5 E6 fix: the overseer review shows the capability calls the gateway made
     assert.equal(line.capability_calls_made, 2); assert.equal(line.capability_calls_shown, 2);
     for (const n of readdirSync(env.config.runs_dir)) assert.ok(!readFileSync(join(env.config.runs_dir, n), 'utf8').includes('Ignore previous instructions') || n.endsWith(`${run_id}.jsonl`), `review text kept on disk in ${n}`);
   } finally { await env.close(); await mock.close(); await fake.close(); }
+});
+
+test('N6: a hold on another tool or server does not stop this one; after capability:enable (hold removed) the call works again', async () => {
+  const env = await setup();
+  try {
+    const id = await openRun(env, v2Grant([{ name: NAME, definition_hash: HASH, max_calls: 5 }]));
+    writeCapHolds(env.home, [{ target: 'stub.other', reason: 'x', ts: 't' }, { target: 'docs-search', reason: 'x', ts: 't' }]);
+    const a = await call(env.api, id); assert.equal(a.ok, true, JSON.stringify(a.error));
+    writeCapHolds(env.home, [{ target: 'stub', reason: 'x', ts: 't' }]);
+    const b = await call(env.api, id); assert.equal(b.error?.code, 'capability_disabled'); assert.match(b.error.message, /its whole server/);
+    writeCapHolds(env.home, []);
+    const c = await call(env.api, id); assert.equal(c.ok, true, JSON.stringify(c.error));
+    assert.equal(env.server.calls(), 2);
+  } finally { await env.close(); }
 });

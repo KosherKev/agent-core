@@ -3,7 +3,7 @@ import http from 'node:http';
 
 /**
  * A small GitHub REST client for the merge decision. node:https only (node:http only for a loopback api_base, so tests can run a fake GitHub).
- * It can call exactly the endpoints below and nothing else: seven reads and TWO writes (POST /repos/{o}/{r}/pulls, and PUT /repos/{o}/{r}/pulls/{n}/merge).
+ * It can call exactly the endpoints below and nothing else: eight reads and TWO writes (POST /repos/{o}/{r}/pulls, and PUT /repos/{o}/{r}/pulls/{n}/merge).
  * There is no method for a PATCH or a DELETE, no branch deletion and no revert, and the request function refuses any method and path that is not on the allowlist.
  * Limits: 1 MiB response, 15 s, no redirects (any 3xx is an error), JSON only. Every failure is a GithubError carrying a short class; a response body,
  * a header or the token is never put in an error.
@@ -25,6 +25,8 @@ export const ALLOWED = Object.freeze([
   ['GET', new RegExp(`^/repos/${SEG}/${SEG}/pulls\\?state=open&head=[A-Za-z0-9._%-]{1,400}&per_page=100$`)],
   ['GET', new RegExp(`^/repos/${SEG}/${SEG}/pulls/[0-9]{1,9}$`)],
   ['GET', new RegExp(`^/repos/${SEG}/${SEG}/commits/${SHA}/check-runs\\?per_page=100$`)],
+  // N6 (merge:revert-plan, merge:note): one commit, read only (message, parents, files)
+  ['GET', new RegExp(`^/repos/${SEG}/${SEG}/commits/${SHA}$`)],
   ['GET', new RegExp(`^/repos/${SEG}/${SEG}/compare/${SHA}\\.\\.\\.${SHA}$`)],
   ['GET', new RegExp(`^/repos/${SEG}/${SEG}/contents/\\.github/locked-paths\\.txt\\?ref=${SHA}$`)],
   ['POST', new RegExp(`^/repos/${SEG}/${SEG}/pulls$`)],
@@ -38,7 +40,7 @@ const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,200}$/;
 const need = (ok, what) => { if (!ok) throw new GithubError('bad_argument', `bad ${what}`); };
 
 /**
- * createGithubClient({ config, credentials, timeoutMs, maxBytes }): { getRepo, getBranchTip, listOpenPulls, getPull, getCheckRuns, compare, getLockedPathsFile, createPull }.
+ * createGithubClient({ config, credentials, timeoutMs, maxBytes }): { getRepo, getBranchTip, listOpenPulls, getPull, getCheckRuns, getCommit, compare, getLockedPathsFile, createPull }.
  * `config.github.api_base` fixes the host. The token is read from `credentials` at call time and used only in the Authorization header.
  */
 export function createGithubClient({ config, credentials, timeoutMs = TIMEOUT_MS, maxBytes = MAX_RESPONSE_BYTES }) {
@@ -90,6 +92,7 @@ export function createGithubClient({ config, credentials, timeoutMs = TIMEOUT_MS
     listOpenPulls: (repo, owner, branch) => { need(typeof owner === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]{0,99}$/.test(owner), 'owner'); need(typeof branch === 'string' && BRANCH.test(branch), 'branch'); return request('GET', `${repoPath(repo)}/pulls?state=open&head=${enc(`${owner}:${branch}`)}&per_page=100`); },
     getPull: (repo, n) => { need(Number.isSafeInteger(n) && n > 0 && n < 1e9, 'pull number'); return request('GET', `${repoPath(repo)}/pulls/${n}`); },
     getCheckRuns: (repo, sha) => { need(typeof sha === 'string' && SHA_RE.test(sha), 'sha'); return request('GET', `${repoPath(repo)}/commits/${sha}/check-runs?per_page=100`); },
+    getCommit: (repo, sha) => { need(typeof sha === 'string' && SHA_RE.test(sha), 'sha'); return request('GET', `${repoPath(repo)}/commits/${sha}`); },
     compare: (repo, baseSha, headSha) => { need(SHA_RE.test(baseSha) && SHA_RE.test(headSha), 'sha'); return request('GET', `${repoPath(repo)}/compare/${baseSha}...${headSha}`); },
     getLockedPathsFile: (repo, baseSha) => { need(typeof baseSha === 'string' && SHA_RE.test(baseSha), 'sha'); return request('GET', `${repoPath(repo)}/contents/.github/locked-paths.txt?ref=${baseSha}`); },
     /** The one write: open a pull request. `body` is built by the gateway (merge.js), never from runner text. */

@@ -77,6 +77,7 @@
 /test/mcp-deploy.test.js @KosherKev
 /test/capability-config.test.js @KosherKev
 /test/gateway-context-paths.test.js @KosherKev
+/test/gateway-n6.test.js @KosherKev
 /src/run/ @KosherKev
 /test/vm-service-deploy.test.js @KosherKev
 /test/egress-allowlist.test.js @KosherKev

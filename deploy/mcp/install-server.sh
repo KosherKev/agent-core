@@ -4,6 +4,12 @@
 #   install-server.sh install --id <server_id> --uid <uid> --tree <built dir> --entry <file in the tree> --manifest <manifest.json>
 #                             [--runtime /opt/agent-core-node] [--lockfile package-lock.json] [--arg /opt/agent-docs/<dir>]
 #   install-server.sh egress-on <uid>     put the owner REJECT rules back (they do not survive a reboot)
+#   install-server.sh activate --id <server_id> --uid <uid> --entry <file> --manifest <manifest.json>
+#                             [--runtime ...] [--lockfile ...] [--arg ...]
+#                             N6 version rollback: point the units at a commit folder that is already installed under
+#                             /opt/agent-mcp/<id>/<commit>/ (the manifest's pinned_commit), after checking it against the manifest
+#                             like install does, then restart the socket. It copies nothing. Use the manifest of the install tree
+#                             the gateway runs, so the unit and the pin agree; if they don't, calls end in capability_drift.
 #
 # Run as root, by hand, on the Linux host where the gateway runs. It never installs dependencies: build the tree on a
 # disposable box with install scripts disabled, then point --tree at it. It checks the tree against the manifest
@@ -34,8 +40,8 @@ case "$cmd" in
   egress-on)
     [[ "${1:-}" =~ ^[0-9]+$ ]] || die "usage: install-server.sh egress-on <uid>"
     egress_on "$1"; exit 0 ;;
-  install) ;;
-  *) die "usage: install-server.sh install --id ... | egress-on <uid> (see the top of this file)" ;;
+  install|activate) ;;
+  *) die "usage: install-server.sh install --id ... | activate --id ... | egress-on <uid> (see the top of this file)" ;;
 esac
 
 ID= UIDN= TREE= ENTRY= MANIFEST= RUNTIME=/opt/agent-core-node LOCKFILE=package-lock.json ARG= ARG_SET=
@@ -54,8 +60,12 @@ done
 [[ "$ENTRY" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "$ENTRY" != /* ]] && [[ "$ENTRY" != *..* ]] || die "--entry must be a plain relative path inside the tree"
 [[ "$LOCKFILE" =~ ^[A-Za-z0-9._-]+$ ]] || die "--lockfile must be a file name"
 [[ "$RUNTIME" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "--runtime must be an absolute path"
-[ -d "$TREE" ] && [ ! -L "$TREE" ] || die "--tree must be a directory (not a symlink)"
-[ -f "$TREE/$ENTRY" ] && [ ! -L "$TREE/$ENTRY" ] || die "the entry file $ENTRY is not a regular file in the tree"
+if [ "$cmd" = install ]; then
+  [ -d "$TREE" ] && [ ! -L "$TREE" ] || die "--tree must be a directory (not a symlink)"
+  [ -f "$TREE/$ENTRY" ] && [ ! -L "$TREE/$ENTRY" ] || die "the entry file $ENTRY is not a regular file in the tree"
+else
+  [ -z "$TREE" ] || die "activate takes no --tree: it uses the commit folder already under /opt/agent-mcp/<id>/"
+fi
 [ -f "$MANIFEST" ] || die "--manifest must be a file"
 ARGS=
 if [ -n "$ARG_SET" ]; then
@@ -91,6 +101,14 @@ read -r M_KIND M_SID COMMIT M_LOCK < <("$RUNTIME" -e '
 [ "$M_KIND" = mcp ] || die "the manifest origin.kind is not mcp"
 [ "$M_SID" = "$ID" ] || die "the manifest names server $M_SID, not $ID"
 [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || die "the manifest has no 40-hex pinned_commit"
+DEST="/opt/agent-mcp/$ID/$COMMIT"
+if [ "$cmd" = activate ]; then
+  # The folder must be one install made: a real root-owned directory, nothing in it group or world writable, the entry a regular file.
+  [ -d "$DEST" ] && [ ! -L "$DEST" ] || die "$DEST is not installed; activate only switches to a commit folder that install made"
+  [ -z "$(find "$DEST" \( ! -user root -o \( ! -type l -perm /022 \) \) -print -quit)" ] || die "everything under $DEST must be root-owned and not group or world writable"
+  [ -f "$DEST/$ENTRY" ] && [ ! -L "$DEST/$ENTRY" ] || die "the entry file $ENTRY is not a regular file in $DEST"
+  TREE="$DEST"
+fi
 [ -f "$TREE/$LOCKFILE" ] || die "the tree has no $LOCKFILE"
 LOCK_SHA=$(sha256sum "$TREE/$LOCKFILE" | cut -d' ' -f1)
 [ "$LOCK_SHA" = "$M_LOCK" ] || die "$LOCKFILE sha256 $LOCK_SHA differs from the manifest's lockfile_sha256 $M_LOCK"
@@ -98,8 +116,8 @@ if git -C "$TREE" rev-parse HEAD >/dev/null 2>&1; then
   [ "$(git -C "$TREE" rev-parse HEAD)" = "$COMMIT" ] || die "the tree is a git checkout at another commit than $COMMIT"
 fi
 
-DEST="/opt/agent-mcp/$ID/$COMMIT"
-[ -e "$DEST" ] && die "$DEST already exists; remove it by hand first if you mean to reinstall"
+if [ "$cmd" = install ]; then
+[ -e "$DEST" ] && die "$DEST already exists; remove it by hand first if you mean to reinstall (or use activate to switch to it)"
 [ -z "$(find "$TREE" -type l -lname '/*' -print -quit)" ] || die "the tree has a symlink to an absolute path; refusing"
 [ -z "$(find "$TREE" -type l -lname '*..*' -print -quit)" ] || die "the tree has a symlink that climbs with ..; refusing"
 
@@ -114,6 +132,11 @@ find "$DEST.tmp" -type d -exec chmod 0755 {} +
 find "$DEST.tmp" -type f -exec chmod 0644 {} +
 mv "$DEST.tmp" "$DEST"
 [ -z "$(find /opt/agent-mcp -perm /022 ! -type l -print -quit)" ] || die "something under /opt/agent-mcp is group or world writable"
+else
+  echo "activating server $ID (uid $UIDN) at installed commit $COMMIT, lockfile sha256 $LOCK_SHA${ARG_SET:+, argument $ARG}"
+  SHIMSHA=$(sha256sum "$HERE/shim.mjs" | cut -d' ' -f1)
+  [ -f "/opt/agent-mcp/shim/$SHIMSHA/shim.mjs" ] || die "the shim $SHIMSHA is not installed; run install once from this tree first"
+fi
 
 render() { sed -e "s|@ID@|$ID|g" -e "s|@UID@|$UIDN|g" -e "s|@SHIMSHA@|$SHIMSHA|g" -e "s|@COMMIT@|$COMMIT|g" -e "s|@ENTRY@|$ENTRY|g" -e "s|@RUNTIME@|$RUNTIME|g" -e "s|@ARGS@|$ARGS|g" "$1"; }
 install -d -o root -g root -m 0755 "/var/lib/agent-mcp" "/var/lib/agent-mcp/$ID"
@@ -131,7 +154,14 @@ egress_on "$UIDN"
 systemctl daemon-reload
 systemd-analyze verify "/etc/systemd/system/agent-mcp-$ID.socket" "/etc/systemd/system/agent-mcp-$ID.service" || die "systemd-analyze verify reported problems (above)"
 systemctl start "agent-mcp-egress@$UIDN.service" || die "the egress check failed for uid $UIDN"
-systemctl enable --now "agent-mcp-$ID.socket"
+if [ "$cmd" = activate ]; then
+  # a running server process is the old commit's code: stop it, then restart the socket so the next connection starts the new one
+  systemctl stop "agent-mcp-$ID.service" || true
+  systemctl enable "agent-mcp-$ID.socket"
+  systemctl restart "agent-mcp-$ID.socket"
+else
+  systemctl enable --now "agent-mcp-$ID.socket"
+fi
 stat -c '%n %U:%G %a %F' /run/agent-mcp "/run/agent-mcp/$ID" "/run/agent-mcp/$ID/mcp.sock"
 echo "unit sha256: $(sha256sum "/etc/systemd/system/agent-mcp-$ID.service" | cut -d' ' -f1)  shim sha256: $SHIMSHA"
 echo "done. Not done here, by hand: the registry entry (registry_file) and the manifest store (<capabilities_dir>/$ID/<tool>.json), both locked."
