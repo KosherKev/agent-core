@@ -29,6 +29,9 @@ import { validateAnyGrant } from '../validators.js';
 import { loadRiskTable } from './risk.js';
 import { loadContextPaths } from './context-paths.js';
 import { createOverseerSpend } from './overseer.js';
+import { mergeRevertPlanCommand, mergeNoteCommand } from './revertcli.js';
+import { capabilityDisableCommand, capabilityEnableCommand, capabilityListCommand } from './capcli.js';
+import { readCapHolds } from './capholds.js';
 import { createGithubClient } from './github.js';
 import { readdirSync } from 'node:fs';
 
@@ -48,6 +51,11 @@ export const USAGE = `usage: agent <command>
   merge:hold [reason]            (gateway user only) stop all live merging now (creates merge.hold; live requestMerge calls are then refused with merge_hold)
   merge:release [--force]        (gateway user only) remove merge.hold; refuses while a merge with an unknown outcome is unresolved
   merge:resolve <run_id> (--merged --sha <40 hex> [--unverified] | --not-merged) --note <text>   (gateway user only) record what happened to a merge whose outcome was unknown
+  merge:revert-plan <run_id>     (gateway user only) check a live merge on GitHub and print the exact commands to revert it by hand (the gateway never reverts)
+  merge:note <run_id> --reverted-by <40 hex>   (gateway user only) after a hand revert, check it on GitHub and mark the merge as reverted in merge:report
+  capability:disable <server|server.tool> --reason <text>   (gateway user only) switch a capability off now; calls are refused with capability_disabled
+  capability:enable <server|server.tool>   (gateway user only) remove that hold
+  capability:list                (gateway user only) manifests, registry entries, server commits on disk and running, holds, calls used
   review:clear <run_id> --note <text>   (gateway user only) clear the overseer blocks recorded so far on a run (a block stays until a human clears it); never edits a review line
   run <task directory>   run one task (a directory holding task.json and spec.txt) through the gateway; gated by a full doctor pass, no flag skips it; ends at a recorded merge decision while the gateway is in dry_run
   upgrade        not implemented in M1a`;
@@ -149,6 +157,7 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
           try { spent = `$${microToUsd(createOverseerSpend(c.runs_dir).total())}`; } catch { /* shown as unknown */ }
           io.out(`overseer: ${c.overseer.provider}/${c.overseer.model}\noverseer vendor: ${c.overseer.vendor}\noverseer runner_vendors: ${c.overseer.runner_vendors.join(', ')}\n${c.overseer.allow_free_model ? 'overseer allow_free_model: true (reviews of a free model count as zero cost)\n' : ''}overseer spend this month (UTC): ${spent} of $${microToUsd(c.overseer.monthly_cap_micro)} cap`);
         } else io.out('overseer: not configured (requestReview is refused)');
+        if (c.mcp) { const ch = readCapHolds(c.home); io.out(`capability holds: ${ch.ok ? (ch.holds.length ? ch.holds.map((h) => h.target).join(', ') : 'none') : 'FILE UNREADABLE (every capability call is refused)'}`); }
         if (grantsDirMissing(c.grants_dir, deps.lstat)) io.out(`grants:  the approved-grants directory is MISSING (${c.grants_dir}); every openRun is refused until it exists. Create it as the gateway user: install -d -m 0700 ${c.grants_dir}`);
         if (grantsDirMissing(c.inbox_dir, deps.lstat)) io.out(`inbox:   the pushBranch inbox directory is MISSING (${c.inbox_dir}); every pushBranch is refused until it exists. Create it as the gateway user: install -d -m 0700 ${c.inbox_dir}`);
         io.out(buildReport(c.ledger_dir).lines.join('\n'));
@@ -167,6 +176,11 @@ export async function main(argv, { env = process.env, io = { out: console.log, e
       case 'merge:release': return await mergeReleaseCommand(argv.slice(1), { home, io, deps });
       case 'review:clear': return await reviewClearCommand(argv.slice(1), { home, io, deps });
       case 'merge:resolve': return await mergeResolveCommand(argv.slice(1), { home, io, deps });
+      case 'merge:revert-plan': return await mergeRevertPlanCommand(argv.slice(1), { home, io, deps });
+      case 'merge:note': return await mergeNoteCommand(argv.slice(1), { home, io, deps });
+      case 'capability:disable': return await capabilityDisableCommand(argv.slice(1), { home, io, deps });
+      case 'capability:enable': return await capabilityEnableCommand(argv.slice(1), { home, io, deps });
+      case 'capability:list': return await capabilityListCommand(argv.slice(1), { home, io, deps });
       case 'grant': return await grantCommand(argv.slice(1), { home, io, deps });
       case 'run': {
         // No flag, argument or environment variable skips this. A failing doctor blocks every run.
@@ -324,7 +338,7 @@ export async function mergeReportCommand(args, { home, io, deps }) {
   let scan = null; try { scan = scanMerges(config.runs_dir); } catch { io.out('MERGE RECORDS UNREADABLE: unknown outcomes cannot be listed'); }
   if (scan) {
     for (const a of [...scan.pending.map((x) => ({ ...x, what: 'attempt with no result' })), ...scan.unconfirmed.map((x) => ({ ...x, what: 'merge_unconfirmed' }))]) io.out(`*** UNKNOWN MERGE OUTCOME: run ${String(a.run_id).replace(/[^A-Za-z0-9._:-]/g, '?').slice(0, 100)}  PR ${a.pr ?? '-'}  ${a.what}  since ${String(a.ts).slice(0, 30)}  resolve with agent merge:resolve`);
-    for (const m of scan.merged) io.out(`LIVE MERGE: run ${String(m.run_id).replace(/[^A-Za-z0-9._:-]/g, '?').slice(0, 100)}  ${String(m.repo ?? '-').replace(/[^A-Za-z0-9._/-]/g, '?').slice(0, 100)} PR ${m.pr ?? '-'}  merge_commit_sha ${m.merge_commit_sha ? `${m.merge_commit_sha}${m.resolved ? (m.sha_verified === true ? ' (operator-supplied, verified)' : ' (operator-supplied, UNVERIFIED)') : ''}` : 'unknown (resolved by operator)'}  prev_main_sha ${m.prev_main_sha ?? 'unknown'}  ${String(m.ts).slice(0, 30)}`);
+    for (const m of scan.merged) io.out(`LIVE MERGE: run ${String(m.run_id).replace(/[^A-Za-z0-9._:-]/g, '?').slice(0, 100)}  ${String(m.repo ?? '-').replace(/[^A-Za-z0-9._/-]/g, '?').slice(0, 100)} PR ${m.pr ?? '-'}  merge_commit_sha ${m.merge_commit_sha ? `${m.merge_commit_sha}${m.resolved ? (m.sha_verified === true ? ' (operator-supplied, verified)' : ' (operator-supplied, UNVERIFIED)') : ''}` : 'unknown (resolved by operator)'}  prev_main_sha ${m.prev_main_sha ?? 'unknown'}  ${String(m.ts).slice(0, 30)}${m.reverted_by ? `  REVERTED by ${m.reverted_by} (verified)` : ''}`);
   }
   const hold = readHold(config.home);
   if (hold || config.github.merge_mode === 'live') io.out(`merge hold: ${hold ? `ON (${hold.reason}${hold.ts ? `, since ${hold.ts}` : ''})` : 'none'}`);

@@ -9,6 +9,7 @@ import { join } from 'node:path';
  *   merge_attempt     written and fsynced BEFORE the PUT
  *   merge_result      written after it: merged true/false, plus outcome "merge_unconfirmed" when the outcome is not known
  *   merge_resolution  written by `agent merge:resolve`: an operator's statement of what happened to an unknown outcome
+ *   revert_note       written by `agent merge:note` (N6) after a hand revert checked on GitHub: the merge stays a merge (and counted), marked reverted_by
  */
 
 export const holdPath = (home) => join(home, 'merge.hold');
@@ -64,6 +65,9 @@ export function scanMerges(runsDir) {
         const a = pending ?? lastAttempt; pending = null;
         if (e.merged === true) out.merged.push({ run_id: e.run_id, repo: a?.repo ?? null, pr: a?.pr ?? null, ts: e.ts, merge_commit_sha: e.merge_commit_sha ?? null, prev_main_sha: e.prev_main_sha ?? null, head_sha: a?.head_sha ?? null, resolved: false });
         else if (e.outcome === 'merge_unconfirmed') unconf = { run_id: e.run_id, repo: a?.repo ?? null, pr: a?.pr ?? null, ts: e.ts, attempt_ts: a?.ts ?? e.ts };
+      } else if (e.kind === 'revert_note') {
+        const m = out.merged.filter((x) => x.run_id === e.run_id && x.merge_commit_sha === e.merge_commit_sha).at(-1);
+        if (m && typeof e.reverted_by === 'string' && /^[0-9a-f]{40}$/.test(e.reverted_by)) m.reverted_by = e.reverted_by;
       } else if (e.kind === 'merge_resolution') {
         const a = pending ?? unconf;
         if (a && e.merged === true) out.merged.push({ run_id: a.run_id, repo: a.repo, pr: a.pr, ts: a.attempt_ts ?? a.ts, merge_commit_sha: typeof e.merge_commit_sha === 'string' && /^[0-9a-f]{40}$/.test(e.merge_commit_sha) ? e.merge_commit_sha : null, prev_main_sha: null, head_sha: a.head_sha ?? null, resolved: true, sha_verified: e.sha_verified === true });
