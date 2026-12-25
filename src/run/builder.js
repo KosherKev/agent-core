@@ -236,6 +236,14 @@ export function parseReply(content, granted = []) {
   return { call: { name: o.tool, args: o } };
 }
 
+/** The one push-back for a final answer with no file changed. Fixed text: nothing from the model or the task goal is echoed. */
+export function noChangePushBack(scope, target) {
+  const how = scope
+    ? 'Use write_file to create a new file, or replace_in_file to change an existing one (read_file it first).'
+    : `Use write_file to write ${target}.`;
+  return `NOT DONE: no file has been changed yet, and a plain-text reply ends the run. Describing what you will do does not do it. ${how} Make the changes now with tool calls, then reply with a short summary. If the task needs something none of your tools can give, use request_capability instead.`;
+}
+
 /**
  * The tool loop. `model(messages)` is supplied by the run loop and returns
  * { ok: true, message, finish_reason } or { ok: false, kind: 'grant_limit' | 'lost' | 'failed', code, message }.
@@ -248,7 +256,7 @@ export async function runBuilder({ workdir, task, config, model, capability = nu
   const caps = Array.isArray(task.capabilities) ? task.capabilities : [];
   const granted = caps.map((c) => c.name);
   const messages = [{ role: 'system', content: systemPrompt(task.target, caps, scope) }, { role: 'user', content: scope ? `Task: ${task.goal}\n\nYou may change: ${scope.join(', ')}` : `Task: ${task.goal}\n\nYour one file: ${task.target}` }];
-  let checkRetried = false;
+  let checkRetried = false; let pushedBack = false;
   const maxCalls = task.grant.budget.max_tool_calls;
   let steps = 0; let toolCalls = 0; let malformed = 0; let truncations = 0; let wrote = false;
   const capCalls = {};
@@ -276,7 +284,17 @@ export async function runBuilder({ workdir, task, config, model, capability = nu
     malformed = 0;
     if (p.final !== undefined) {
       rec.attempt(`model step ${steps}: final answer`, 'ok', redact(p.final).slice(0, 200));
-      if (!wrote) return out('failed', scope ? 'finished_without_changing_a_file' : 'finished_without_writing_the_scoped_file');
+      if (!wrote) {
+        const why = scope ? 'finished_without_changing_a_file' : 'finished_without_writing_the_scoped_file';
+        // One push-back (N5 e2b, Kevin 2026-12-25 "Build the push-back"): a model that narrates what it will do ("I will now create the
+        // files") instead of calling a write tool gets told once; a second finish with nothing written ends the build as before.
+        if (pushedBack) return out('failed', why);
+        pushedBack = true;
+        rec.attempt(`model step ${steps}: final answer with no file changed`, 'failed', 'no file changed; pushed back once (use the write tools)');
+        messages.push({ role: 'assistant', content: res.message.content });
+        messages.push({ role: 'user', content: noChangePushBack(scope, task.target) });
+        continue;
+      }
       // the parse checks (scoped runs): a failure goes back to the model once; a second one ends the build with nothing pushed
       const problem = typeof check === 'function' ? await check() : null;
       if (problem) {
