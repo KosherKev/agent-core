@@ -1,0 +1,18 @@
+# agent-core test sandbox: the listening socket (specs/run-tests-spec.md R1-R2). Installed by install-test-service.sh as
+# /etc/systemd/system/agent-test.socket. Root owns the socket; only the gateway's group (agentgw-mcp) may connect.
+# One process per connection (Accept=yes) and one connection at a time, so one test run at a time.
+# The directory /run/agent-test is made by tmpfiles (root:agentgw-mcp 0750) so the sandbox uid cannot replace the socket.
+[Unit]
+Description=agent-core test sandbox socket
+
+[Socket]
+ListenStream=/run/agent-test/test.sock
+SocketUser=root
+SocketGroup=agentgw-mcp
+SocketMode=0660
+DirectoryMode=0750
+Accept=yes
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target
