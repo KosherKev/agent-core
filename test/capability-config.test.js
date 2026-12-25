@@ -63,16 +63,17 @@ test('CC.4 a grant listing the three docs-search tools passes the gateway\'s all
   }
 });
 
-test('CC.5 repo-history (N5): pinned to merge 22b9247, its definitions are the server\'s own tools and the hashes listed live on the VM', () => {
+test('CC.5 repo-history 1.1 (N6): pinned to its server commit 8ba24ba, its definitions are the server\'s own tools, with the hashes written here', () => {
   const rh = manifests.filter((x) => x.server === 'repo-history');
   assert.deepEqual(rh.map((x) => x.m.tool_definition.name).sort(), RH_TOOLS.map((t) => t.name).sort());
-  // the hashes the installed server listed through the host (proof/extension-requests E4, 2026-12-24)
-  const live = { recent_commits: 'f9393e6a6d012e166a175263dd2d1b94b93e8427f4884dc6a70da2465e378e65', commit_files: '41031d93880769e596dd61752096b403cb90e4c3912928128e6f06812f51d5c7' };
+  // 1.0 (main 22b9247) listed recent_commits f9393e6a...8e65 live on the VM (proof/extension-requests E4); 1.1 adds since and until, so only
+  // recent_commits changes. commit_files is the same definition as 1.0 (41031d93...d5c7). The proof checks the 1.1 hashes live (registry-rollback R3).
+  const live = { recent_commits: 'e0b785214fdf35f50e1f3535aa63d441ba202a4420235ba72a33b48243d69147', commit_files: '41031d93880769e596dd61752096b403cb90e4c3912928128e6f06812f51d5c7' };
   for (const { m } of rh) {
     const t = RH_TOOLS.find((x) => x.name === m.tool_definition.name);
     assert.deepEqual(m.tool_definition, JSON.parse(JSON.stringify(t)));
     assert.equal(m.definition_hash, definitionHash(t)); assert.equal(m.definition_hash, live[t.name]);
-    assert.equal(m.origin.pinned_commit, '22b9247c5c7fd8584597b2d95684d42faf8cbca5');
+    assert.equal(m.origin.pinned_commit, '8ba24ba4069ba66b69fc40b4dbf7fd0054e8a07b');
     assert.equal(m.origin.lockfile_sha256, createHash('sha256').update(readFileSync(join(ROOT, 'mcp-servers', 'repo-history', 'package-lock.json'))).digest('hex'));
     assert.deepEqual([m.effect, m.network.egress, m.credentials, m.risk_tier, m.scopes, m.execution_identity], ['read', 'none', [], 'low', ['repo:read:history'], 'agentmcp-repo-history']);
   }

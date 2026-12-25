@@ -1,19 +1,19 @@
 {
   "schema_version": "2",
   "name": "repo-history.recent_commits",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "origin": {
     "kind": "mcp",
     "server_id": "repo-history",
     "source_url": "https://github.com/KosherKev/agent-core",
-    "pinned_commit": "22b9247c5c7fd8584597b2d95684d42faf8cbca5",
-    "lockfile_sha256": "5009a3d0176244ed5c4474805f2a4934a685b9744c7963201313ec3ccd1df67a",
+    "pinned_commit": "8ba24ba4069ba66b69fc40b4dbf7fd0054e8a07b",
+    "lockfile_sha256": "11d78239db57327e1050acd060868a6245badd4c7533236824ac09ba9452fe03",
     "protocol_version": "2025-06-18"
   },
-  "definition_hash": "f9393e6a6d012e166a175263dd2d1b94b93e8427f4884dc6a70da2465e378e65",
+  "definition_hash": "e0b785214fdf35f50e1f3535aa63d441ba202a4420235ba72a33b48243d69147",
   "tool_definition": {
     "name": "recent_commits",
-    "description": "List commits on main, newest first (or oldest first with oldest_first): the history of the agent-core repository. Optional path_prefix keeps commits that changed a file under it; optional subject_starts_with keeps commits whose subject starts with that text (literal, case-sensitive); optional words keeps commits whose subject holds every word (literal, not case-sensitive, at most 8). Returns sha, date and subject, up to max_results.",
+    "description": "List commits on main, newest first (or oldest first with oldest_first): the history of the agent-core repository. Optional path_prefix keeps commits that changed a file under it; optional subject_starts_with keeps commits whose subject starts with that text (literal, case-sensitive); optional words keeps commits whose subject holds every word (literal, not case-sensitive, at most 8); optional since and until (YYYY-MM-DD, both inclusive) keep commits dated in that range. Returns sha, date and subject, up to max_results.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -34,6 +34,16 @@
           "minLength": 1,
           "maxLength": 200,
           "description": "Words separated by spaces; a commit matches when its subject holds every word."
+        },
+        "since": {
+          "type": "string",
+          "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+          "description": "Keep commits dated on or after this day, YYYY-MM-DD."
+        },
+        "until": {
+          "type": "string",
+          "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+          "description": "Keep commits dated on or before this day, YYYY-MM-DD."
         },
         "oldest_first": {
           "type": "boolean",
