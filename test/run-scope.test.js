@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { runTask, EXIT } from '../src/run/loop.js';
 import { makeTask, checkTask } from '../src/run/task.js';
 import { makeRunConfig } from '../src/run/config.js';
-import { makeToolbox, runBuilder, ScopeError, parseReply, hiddenWindows } from '../src/run/builder.js';
+import { makeToolbox, runBuilder, ScopeError, parseReply, hiddenWindows, noChangePushBack } from '../src/run/builder.js';
 import { makeRedactor } from '../src/builder-redact.js';
 import { checkScopeEntries, checkChanges, installTables, lockedEntries, entryTier, parseRaw, jsModes } from '../src/run/scope.js';
 import { makeEnv, startFakeGateway, toolReply, finalReply, baseDeps, git } from './run-fake-gateway.test.js';
@@ -253,8 +253,65 @@ test('runBuilder hands its own redactor to the tools: a line hidden by the run s
   writeFileSync(join(w, 'docs', 'a.md'), "key = 'zq-run-secret-77'; tail of line\n// end\n");
   const task = { kind: 'scoped', scope: ['docs/'], target: null, goal: 'g', grant: { budget: { max_tool_calls: 10 } }, capabilities: [] };
   const seen = [];
-  const list = [toolReply({ tool: 'replace_in_file', path: 'docs/a.md', old: '// end\n', new: "key = '[REDACTED]'; tail of line\n// end\n" }), finalReply()];
+  const list = [toolReply({ tool: 'replace_in_file', path: 'docs/a.md', old: '// end\n', new: "key = '[REDACTED]'; tail of line\n// end\n" }), finalReply(), finalReply()];
   const r = await runBuilder({ workdir: w, task, config: { max_steps: 5, scratch_dir: 'docs/agent-scratch' }, redact: makeRedactor('zq-run-secret-77'), model: async (m) => { seen.push(m.at(-1).content); return { ok: true, ...list.shift() }; } });
   assert.match(seen[1], /copies a line whose secret-like part was hidden/);
   assert.equal(r.status, 'failed'); assert.equal(r.detail, 'finished_without_changing_a_file');
+});
+
+// ---------- the no-change push-back (N5 e2b: "I will now create the files" ended the run) ----------
+const pbTask = (over = {}) => ({ kind: 'scoped', scope: ['docs/'], target: null, goal: 'Write docs/new.md saying hello.', grant: { budget: { max_tool_calls: 10 } }, capabilities: [], ...over });
+async function drive(task, replies, cfg = {}) {
+  const w = mkdtempSync(join(tmpdir(), 'pb-')); mkdirSync(join(w, 'docs'));
+  const seen = []; const attempts = [];
+  const r = await runBuilder({ workdir: w, task, config: { max_steps: 8, scratch_dir: 'docs/agent-scratch', ...cfg }, rec: { attempt: (...a) => attempts.push(a), issue() {} }, model: async (m) => { seen.push(m.map((x) => ({ ...x }))); const n = replies.shift(); if (!n) throw new Error('no more replies'); return { ok: true, ...n }; } });
+  return { r, w, seen, attempts };
+}
+
+test('push-back: a narration-only final answer gets one push-back, then the writes happen and the build completes (the e2b case)', async () => {
+  const { r, w, seen, attempts } = await drive(pbTask(), [finalReply('I will now create the files for the server.'), toolReply({ tool: 'write_file', path: 'docs/new.md', content: 'hello\n' }), finalReply('Wrote docs/new.md.')]);
+  assert.equal(r.status, 'completed'); assert.equal(r.wrote, true); assert.equal(readFileSync(join(w, 'docs', 'new.md'), 'utf8'), 'hello\n');
+  const after = seen[1];
+  assert.deepEqual(after.slice(-2).map((x) => x.role), ['assistant', 'user']);
+  assert.equal(after.at(-2).content, 'I will now create the files for the server.');
+  assert.equal(after.at(-1).content, noChangePushBack(['docs/'], null));
+  assert.match(after.at(-1).content, /^NOT DONE: no file has been changed yet, and a plain-text reply ends the run\./);
+  assert.match(after.at(-1).content, /write_file to create a new file, or replace_in_file to change an existing one/);
+  assert.ok(attempts.some(([t, o, why]) => /final answer with no file changed/.test(t) && o === 'failed' && /pushed back once/.test(why)));
+  assert.equal(r.steps, 3);
+});
+
+test('push-back happens once: a second final answer with nothing written fails as before, with the same detail', async () => {
+  const { r, seen } = await drive(pbTask(), [finalReply('I will now create the files.'), finalReply('Done, the files are created.')]);
+  assert.equal(r.status, 'failed'); assert.equal(r.detail, 'finished_without_changing_a_file'); assert.equal(r.wrote, false);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1].filter((x) => x.role === 'user' && x.content.startsWith('NOT DONE:')).length, 1);
+});
+
+test('push-back in a scratch (one-file) run names the one file; the detail of a second empty finish is unchanged', async () => {
+  const task = { kind: 'scratch', target: 'docs/agent-scratch/t1.md', goal: 'g', grant: { budget: { max_tool_calls: 10 } }, capabilities: [] };
+  const { r, seen } = await drive(task, [finalReply('ok'), finalReply('ok again')]);
+  assert.equal(r.status, 'failed'); assert.equal(r.detail, 'finished_without_writing_the_scoped_file');
+  assert.match(seen[1].at(-1).content, /Use write_file to write docs\/agent-scratch\/t1\.md\./);
+});
+
+test('push-back leaves request_capability alone: after the push-back a request still ends the build as needs_capability', async () => {
+  const req = { tool: 'request_capability', missing_capability: 'repo-history', why: 'The task needs commit dates and no tool shows git history.', proposed_approach: 'A read-only tool that lists commits on main.', scopes_wanted: ['repo:read:history'], undo_plan: { reversal_steps: ['Remove its registry entries.'] } };
+  const { r } = await drive(pbTask(), [finalReply('I cannot see the history.'), toolReply(req)]);
+  assert.equal(r.status, 'needs_capability'); assert.equal(r.request.missing_capability, 'repo-history');
+  const direct = await drive(pbTask(), [toolReply(req)]);
+  assert.equal(direct.r.status, 'needs_capability'); assert.equal(direct.r.steps, 1, 'no push-back when the first reply is a request');
+});
+
+test('push-back text is fixed: nothing from the goal or the model reply is echoed into it', () => {
+  const t = noChangePushBack(['docs/', 'src/x.js'], null);
+  assert.ok(!t.includes('docs/') && !t.includes('src/x.js'));
+  assert.match(noChangePushBack(null, 'docs/agent-scratch/a.md'), /write docs\/agent-scratch\/a\.md/);
+  assert.match(t, /request_capability/);
+});
+
+test('push-back after a write does not happen: a run that wrote and then finishes goes to the checks as before', async () => {
+  const { r, seen } = await drive(pbTask(), [toolReply({ tool: 'write_file', path: 'docs/new.md', content: 'x\n' }), finalReply('done')]);
+  assert.equal(r.status, 'completed'); assert.equal(seen.length, 2);
+  assert.ok(!seen.flat().some((x) => typeof x.content === 'string' && x.content.startsWith('NOT DONE:')));
 });
