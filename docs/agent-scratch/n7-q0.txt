@@ -1,0 +1,1 @@
+In Node.js 22, path.join returns a normalized string that represents the concatenation of its path segments using the platform-specific separator.
