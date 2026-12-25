@@ -1,0 +1,9 @@
+Three most common reasons a run was blocked or failed since 2026-12-20, and how to avoid them:
+
+1. Locked Paths Detected: Runs are blocked if changes affect locked paths guarded by the workflow. Avoidance: Do not modify locked paths without explicit approval.
+
+2. Overseer Refusals: Runs fail when the overseer provides refusal reasons, typically due to unmet policy or review requirements. Avoidance: Ensure task specs meet overseer criteria and provide all needed details.
+
+3. Validation Failures: Runs fail on input validation errors such as invalid request or manifest schemas. Avoidance: Validate all inputs against schemas before running.
+
+These three reasons derive from the guard and overseer mechanisms from late 2026 onward, based on commit and system design insights.
