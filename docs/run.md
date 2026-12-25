@@ -102,6 +102,8 @@ After Kevin reads and hand-merges a server, adding it is by hand, on the Linux h
 
 agent-task writes a commit history export for the repo-history capability when `/opt/agent-docs/agent-core-history/` exists (made root-owned by hand): after its fetch, `git log --diff-merges=first-parent --format='commit %H %cs %s' --name-status` of main into `history.txt` there (0644, at most 5 MB, replaced atomically). A failure leaves the old file and stops nothing.
 
+agent-task writes a runs export for the run-history capability when `/opt/agent-docs/agent-core-runs/` exists (made root-owned by hand): after its fetch and before the task is made, the runner reads its own reports (`<workdir_root>/reports/*.json`) and the goals in `<runner root>/tasks/<id>/task.json` and prints one cleaned JSON line per earlier run, newest first (`src/run/runexport.js`). Root writes it to `runs.jsonl` there (0644, at most 500 runs and 2 MB, replaced atomically). Each line keeps the run and task ids, start time, the goal's first 200 characters, outcome, exit, stop code and detail, PR, merged and merge sha, a refused merge's outcome and error, the overseer verdict and up to 5 reasons, the final decision's failing checks and the capability call counts. It never keeps diffs, prompts, model replies, tokens, spend, changed file names or local paths, and every string goes through the report redactor plus GitHub, xAI and OpenAI key shapes. The run in progress is not in it yet. A failure leaves the old file and stops nothing.
+
 ## Exit codes
 
 | Code | Meaning |

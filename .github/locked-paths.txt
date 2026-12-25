@@ -81,3 +81,4 @@ test/gateway-n6.test.js
 src/run/
 test/vm-service-deploy.test.js
 test/egress-allowlist.test.js
+test/run-export.test.js
