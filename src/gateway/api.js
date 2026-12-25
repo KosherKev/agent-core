@@ -18,7 +18,7 @@ import { gatherFacts, evaluate, latestPush, recordMerge, buildPrBody, prTitle, l
 import { readHold } from './mergelog.js';
 import { loadRiskTable } from './risk.js';
 import { loadContextPaths } from './context-paths.js';
-import { buildMessages, parseVerdict, reasonShape, diffText, runnerProviders, recordReview, readReviews, readClears, countedReviews, overseerCheck, readGrantSpec, createOverseerSpend, worstCase, sha256, MAX_TOKENS } from './overseer.js';
+import { buildMessages, parseVerdict, reasonShape, diffText, runnerProviders, recordReview, readReviews, readClears, countedReviews, overseerCheck, readGrantSpec, createOverseerSpend, worstCase, sha256, capabilityCallRecord, MAX_CAPABILITY_CALLS_KEPT, MAX_CAPABILITY_CALLS_SHOWN, MAX_TOKENS } from './overseer.js';
 
 
 export const GATEWAY_VERSION = 'm1a.1';
@@ -306,7 +306,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         return createMeter(p.grant, { now, priceTable, model, ledger: store.meterLedger(), runId: p.run_id, ...(makeSink ? { sink: makeSink(p.run_id) } : {}) });
       });
       const left = Math.max(0, Date.parse(p.grant.expires_at) - now());
-      const r = { meter, reservations: new Map(), inflight: 0, grant: structuredClone(p.grant), capDrift: new Set(), pushing: false, merging: false, reviewing: false, merged: null, deadline_mono: mono() + BigInt(Number.isFinite(left) ? left : 0) * 1_000_000n };
+      const r = { meter, reservations: new Map(), inflight: 0, grant: structuredClone(p.grant), capDrift: new Set(), capLog: [], capLogTotal: 0, pushing: false, merging: false, reviewing: false, merged: null, deadline_mono: mono() + BigInt(Number.isFinite(left) ? left : 0) * 1_000_000n };
       open.set(p.run_id, r);
       try { await runs.start(p.run_id, { provider: p.provider, model: p.model }); } catch (e) { open.delete(p.run_id); try { meter.end('failed'); } catch { /* conservative: reservations stay counted */ } throw e instanceof DurabilityError ? new RequestError('request_start_not_durable', 'the run record could not be made durable on disk; the run was not opened (fail closed); use a new run_id to try again') : e; }
       return { result: { run_id: p.run_id }, run: r };
@@ -466,6 +466,11 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         const st = { started: false, lid: null, h: null, abort: null, resultBytes: 0 };
         let o;
         try { o = { result: await capCall(r, p, canon, fp, st) }; } catch (err) { o = { err }; }
+        // what the overseer will see of this call (memory only, capped; a failure here never changes the call's outcome)
+        try {
+          r.capLogTotal += 1;
+          if (r.capLog.length < MAX_CAPABILITY_CALLS_KEPT) r.capLog.push(capabilityCallRecord({ capability: p.capability, canon, redact, ...(o.err ? { error: errorOf(o.err) } : { result: o.result }) }));
+        } catch { log('a capability call could not be kept for the review'); }
         try {
           const e = o.err ? errorOf(o.err) : null;
           if (!st.started) {
@@ -612,8 +617,8 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         const diff = diffText(files.map((f) => ({ path: f.filename, status: f.status, patch: f.patch })));
         if (Buffer.byteLength(diff, 'utf8') > ov.max_diff_bytes) return blockNoCall('diff_not_reviewable');
         const delimiter = randomBytes(16).toString('hex');
-        const messages = buildMessages({ delimiter, diff, grant: r.grant, taskSpec });
-        const meta = { prompt_sha256: sha256(JSON.stringify(messages)), diff_sha256: sha256(diff) };
+        const messages = buildMessages({ delimiter, diff, grant: r.grant, taskSpec, capabilityCalls: r.capLog, capabilityCallsTotal: r.capLogTotal });
+        const meta = { prompt_sha256: sha256(JSON.stringify(messages)), diff_sha256: sha256(diff), capability_calls_shown: Math.min(r.capLog.length, MAX_CAPABILITY_CALLS_SHOWN), capability_calls_made: r.capLogTotal };
         const fail = (code, error, message, detail) => {
           try { recordReview(config.runs_dir, p.run_id, { ...base, ...meta, input_tokens: 0, output_tokens: 0, cost_micro: 0, error, ...(detail ? { error_detail: detail } : {}) }); } catch { /* the caller still gets the error below */ }
           return new RequestError(code, message);

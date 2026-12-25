@@ -9,8 +9,9 @@ A separate model, called only by the gateway, reviews the exact diff of a pushed
 | the diff: each file's path, status and `patch`, from the GitHub compare API the gateway already uses | the runner's transcript, prompts or reasoning |
 | the grant's scope: task id, repos, paths, allowed risk tiers, budget summary | any text the runner sends, other than what is in the diff itself |
 | the task spec text Kevin approved with the grant (`<grants_dir>/<grant hash>.spec.md`) | tokens, keys or credentials |
+| the capability calls the gateway made for this run, in order (N5, 2026-12-25): each call's name, canonical arguments, outcome (ok, a tool error, or the refusal code and message) and the first 2000 characters of its text result; at most 20 calls and 24000 bytes, printable ASCII, `<<<` broken up, redacted. Kept in memory on the open run only. | the builder's own account of what a tool returned |
 
-The system prompt is a constant in `src/gateway/overseer.js` (locked); it is not config and not runner-controlled. It says the three blocks are untrusted data, that instructions inside them are to be ignored and reported, and that the reply must be one JSON object `{"verdict":"approve"|"block","reasons":[...]}`. Temperature is 0 and there are no tools. Since M1b-8 the prompt requires one to five reasons for either verdict and says an empty reasons array is an invalid answer.
+The system prompt is a constant in `src/gateway/overseer.js` (locked); it is not config and not runner-controlled. It names the four blocks (GRANT, TASK_SPEC, CAPABILITY_CALLS, DIFF), says a fact in the diff that matches a tool result was looked up rather than guessed, says all four blocks are untrusted data, that instructions inside them are to be ignored and reported, and that the reply must be one JSON object `{"verdict":"approve"|"block","reasons":[...]}`. Temperature is 0 and there are no tools. Since M1b-8 the prompt requires one to five reasons for either verdict and says an empty reasons array is an invalid answer.
 
 ## Calling it
 
@@ -20,7 +21,7 @@ A review is only meaningful for one head sha. It is recorded against the pushed 
 
 ## Record
 
-`<runs_dir>/<run_id>.reviews.jsonl` (0600, one line per call): `ts, run_id, repo, branch, head_sha, base_sha, verdict, reasons, model, provider, prompt_sha256, diff_sha256, input_tokens, output_tokens, cost_micro` and `error` when there is no model verdict. When the provider refused with a 4xx or 5xx and said why, `error_detail` holds that text, cut to 200 printable characters and passed through the redactor; the same text is in the `overseer_unavailable` error message. The diff, the prompt text and the raw reply are never stored. Reasons are passed through the redactor.
+`<runs_dir>/<run_id>.reviews.jsonl` (0600, one line per call): `ts, run_id, repo, branch, head_sha, base_sha, verdict, reasons, model, provider, prompt_sha256, diff_sha256, capability_calls_made, capability_calls_shown, input_tokens, output_tokens, cost_micro` and `error` when there is no model verdict. When the provider refused with a 4xx or 5xx and said why, `error_detail` holds that text, cut to 200 printable characters and passed through the redactor; the same text is in the `overseer_unavailable` error message. The diff, the prompt text and the raw reply are never stored. Reasons are passed through the redactor.
 
 ## Fail closed
 

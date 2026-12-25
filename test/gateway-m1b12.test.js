@@ -92,11 +92,11 @@ test('f: end to end, a configured secret straddling character 200 is not in the 
   } finally { await s.close(); }
 });
 
-test('g: the review line keys for an unclamped approve are unchanged', async () => {
+test('g: the review line keys for an unclamped approve are unchanged apart from the N5 capability call counts', async () => {
   const s = await reviewScenario(() => chatOk(approve(['looks fine']), { prompt_tokens: 100, completion_tokens: 10 }), { n: 0 });
   try {
     await s.call('requestReview', { run_id: 'r1' });
     const l = lastLine(s);
-    assert.deepEqual(Object.keys(l).sort(), ['base_sha', 'branch', 'cost_micro', 'diff_sha256', 'head_sha', 'input_tokens', 'model', 'output_tokens', 'prompt_sha256', 'provider', 'reasons', 'reasons_raw_count', 'reasons_raw_max_len', 'repo', 'run_id', 'spec_sha256', 'ts', 'verdict']);
+    assert.deepEqual(Object.keys(l).sort(), ['base_sha', 'branch', 'capability_calls_made', 'capability_calls_shown', 'cost_micro', 'diff_sha256', 'head_sha', 'input_tokens', 'model', 'output_tokens', 'prompt_sha256', 'provider', 'reasons', 'reasons_raw_count', 'reasons_raw_max_len', 'repo', 'run_id', 'spec_sha256', 'ts', 'verdict']);
   } finally { await s.close(); }
 });
