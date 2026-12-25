@@ -1,13 +1,13 @@
 {
   "schema_version": "2",
   "name": "repo-history.commit_files",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "origin": {
     "kind": "mcp",
     "server_id": "repo-history",
     "source_url": "https://github.com/KosherKev/agent-core",
-    "pinned_commit": "22b9247c5c7fd8584597b2d95684d42faf8cbca5",
-    "lockfile_sha256": "5009a3d0176244ed5c4474805f2a4934a685b9744c7963201313ec3ccd1df67a",
+    "pinned_commit": "8ba24ba4069ba66b69fc40b4dbf7fd0054e8a07b",
+    "lockfile_sha256": "11d78239db57327e1050acd060868a6245badd4c7533236824ac09ba9452fe03",
     "protocol_version": "2025-06-18"
   },
   "definition_hash": "41031d93880769e596dd61752096b403cb90e4c3912928128e6f06812f51d5c7",
