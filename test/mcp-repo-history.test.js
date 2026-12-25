@@ -91,7 +91,7 @@ test('initialize echoes a supported protocol version and refuses any other; tool
   assert.deepEqual(s.handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }).error, { code: -32600, message: 'Not initialized' });
   assert.deepEqual(s.handle({ jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '2024-11-05' } }).error, { code: -32602, message: 'Unsupported protocol version' });
   for (const p of PROTOCOLS) assert.equal(s.handle({ jsonrpc: '2.0', id: 3, method: 'initialize', params: { protocolVersion: p } }).result.protocolVersion, p);
-  assert.deepEqual(s.handle({ jsonrpc: '2.0', id: 4, method: 'initialize', params: { protocolVersion: '2025-06-18' } }).result.serverInfo, { name: 'repo-history', version: '1.1.0' });
+  assert.deepEqual(s.handle({ jsonrpc: '2.0', id: 4, method: 'initialize', params: { protocolVersion: '2025-06-18' } }).result.serverInfo, { name: 'repo-history', version: '1.0.0' });
   assert.equal(s.handle({ jsonrpc: '2.0', method: 'notifications/initialized' }), null);
   assert.deepEqual(s.handle({ jsonrpc: '2.0', id: 5, method: 'ping' }).result, {});
   assert.deepEqual(s.handle({ jsonrpc: '2.0', id: 6, method: 'resources/list' }).error, { code: -32601, message: 'Method not found' });
@@ -117,8 +117,8 @@ test('tools/list: exactly the two fixed tools, the same definition hashes on eve
 test('the input schemas refuse at the gateway what the server refuses (same Ajv set-up as call_capability)', () => {
   const ajv = new Ajv2020({ strict: false, logger: false, validateSchema: false, addUsedSchema: false, allErrors: false });
   const v = Object.fromEntries(TOOLS.map((t) => [t.name, ajv.compile(t.inputSchema)]));
-  const yes = [['recent_commits', {}], ['recent_commits', { path_prefix: 'docs/', words: 'merge task', max_results: 50 }], ['recent_commits', { subject_starts_with: 'Merge task', oldest_first: true }], ['recent_commits', { path_prefix: 'src/run/loop.js', max_results: 1 }], ['recent_commits', { since: '2026-12-05', until: '2026-12-22' }], ['recent_commits', { since: '2026-02-29' }], ['commit_files', { sha: 'ccccccc' }], ['commit_files', { sha: S('e') }]];
-  const no = [['recent_commits', { max_results: 0 }], ['recent_commits', { max_results: 51 }], ['recent_commits', { max_results: 2.5 }], ['recent_commits', { path_prefix: '/etc' }], ['recent_commits', { path_prefix: '../x' }], ['recent_commits', { path_prefix: 'a b' }], ['recent_commits', { path_prefix: '' }], ['recent_commits', { words: '' }], ['recent_commits', { words: 'x'.repeat(201) }], ['recent_commits', { other: 1 }], ['recent_commits', { subject_starts_with: '' }], ['recent_commits', { oldest_first: 'yes' }], ['recent_commits', { subject_starts_with: 'x'.repeat(201) }], ['recent_commits', { since: '2026-12-5' }], ['recent_commits', { since: '2026-13-01' }], ['recent_commits', { until: '2026-12-32' }], ['recent_commits', { until: 20261205 }], ['recent_commits', { since: '2026-12-05T00:00' }], ['recent_commits', { since: '' }],
+  const yes = [['recent_commits', {}], ['recent_commits', { path_prefix: 'docs/', words: 'merge task', max_results: 50 }], ['recent_commits', { subject_starts_with: 'Merge task', oldest_first: true }], ['recent_commits', { path_prefix: 'src/run/loop.js', max_results: 1 }], ['commit_files', { sha: 'ccccccc' }], ['commit_files', { sha: S('e') }]];
+  const no = [['recent_commits', { max_results: 0 }], ['recent_commits', { max_results: 51 }], ['recent_commits', { max_results: 2.5 }], ['recent_commits', { path_prefix: '/etc' }], ['recent_commits', { path_prefix: '../x' }], ['recent_commits', { path_prefix: 'a b' }], ['recent_commits', { path_prefix: '' }], ['recent_commits', { words: '' }], ['recent_commits', { words: 'x'.repeat(201) }], ['recent_commits', { other: 1 }], ['recent_commits', { subject_starts_with: '' }], ['recent_commits', { oldest_first: 'yes' }], ['recent_commits', { subject_starts_with: 'x'.repeat(201) }],
     ['commit_files', {}], ['commit_files', { sha: 'abc' }], ['commit_files', { sha: 'ABCDEFG' }], ['commit_files', { sha: S('a') + 'a' }], ['commit_files', { sha: 'bbbbbbb', x: 1 }]];
   const s = start(folder(HISTORY));
   for (const [t, a] of yes) { assert.equal(v[t](a), true, `${t} ${JSON.stringify(a)}`); assert.notEqual(call(s, t, a).isError, true, `${t} ${JSON.stringify(a)}`); }
@@ -253,16 +253,4 @@ test('runStdio: a message over 1 MiB without a newline ends the session with one
   input.write('x'.repeat(LIMITS.inputLine + 10));
   assert.equal(await done, 'too_large');
   assert.deepEqual(JSON.parse(out.trim()), { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Message too large' } });
-});
-
-test('recent_commits v1.1: since and until keep commits dated in the range, both days included, with the other filters', () => {
-  const s = start(folder(HISTORY));
-  assert.deepEqual(okBody(call(s, 'recent_commits', { since: '2026-12-05', until: '2026-12-22' })).commits.map((c) => c.date), ['2026-12-22', '2026-12-11', '2026-12-05']);
-  assert.deepEqual(okBody(call(s, 'recent_commits', { since: '2026-12-23' })).commits.map((c) => c.date), ['2026-12-24']);
-  assert.deepEqual(okBody(call(s, 'recent_commits', { until: '2026-12-01' })).commits.map((c) => c.date), ['2026-12-01']);
-  assert.equal(okBody(call(s, 'recent_commits', { since: '2026-12-25' })).total_matches, 0);
-  assert.equal(okBody(call(s, 'recent_commits', { since: '2026-12-22', until: '2026-12-05' })).total_matches, 0, 'an empty range is no match, not an error');
-  const firstAfter = okBody(call(s, 'recent_commits', { subject_starts_with: 'Merge task', since: '2026-12-06', oldest_first: true, max_results: 1 }));
-  assert.deepEqual(firstAfter.commits.map((c) => c.sha), [S('c')]);
-  assert.equal(errText(call(s, 'recent_commits', { since: '05-12-2026' })), ERR.args);
 });
