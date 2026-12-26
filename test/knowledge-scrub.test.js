@@ -35,3 +35,15 @@ test('scrub redacts Stripe sk_live_, sk_test_, rk_live_, rk_test_ keys but not p
     assert.equal(output, expected[i], `Failed on input: ${inputs[i]}`);
   }
 });
+
+test('scrub redacts xAI keys and Slack bot tokens, keeping surrounding text', () => {
+  const input = `before xai-a1b2c3d4e5f6g7h8i9j after xoxb-12345abcde-67890fghij after2`;
+  const output = scrub(input);
+  // xai- followed by 20 letters and digits
+  // Slack bot token xoxb- followed by 20 letters, digits and hyphens
+  assert.match(output, /^before \[REDACTED\] after \[REDACTED\] after2$/);
+  assert.ok(output.includes('before '));
+  assert.ok(output.includes(' after '));
+  assert.ok(output.includes(' after2'));
+});
+
