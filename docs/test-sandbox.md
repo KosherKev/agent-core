@@ -26,4 +26,15 @@ systemd-run --quiet --pipe --wait --collect --uid=2010 --gid=2010 -p Supplementa
 Every line should say PASS, and the last line should be `probes: N passed, 0 failed`. The fence probe is one test file with 12 subtests, each of which passes only if the sandbox holds.
 
 ## Undo
-`systemctl disable --now agent-test.socket`, then remove `/etc/systemd/system/agent-test.socket`, `agent-test@.service` and `/etc/tmpfiles.d/agent-test.conf`, then `systemctl daemon-reload`. Nothing else depends on it in part 1.
+`systemctl disable --now agent-test.socket`, then remove `/etc/systemd/system/agent-test.socket`, `agent-test@.service` and `/etc/tmpfiles.d/agent-test.conf`, then `systemctl daemon-reload`. In part 2 the builder's run_tests tool then answers tests_unavailable and the build goes on without it; CI still decides.
+
+## The builder's side (run_tests, part 2)
+A scoped run whose paths reach `test/` gets one more tool: `{"tool":"run_tests","path":"test/<file>.test.js"}`. The run loop sends the test file, the task's base commit and the scoped files as they are in its clone to the gateway method `runTests`. The gateway checks them against the grant (the test file and every file must sit inside the scope paths, at most 50 files and 400 KB), sends them to this sandbox, and keeps one `tests_run` line in the run file with the files' sha256, never the files.
+
+- **Limits:** 6 runs a build (both the builder and the gateway count), 60 s a run, 6000 characters of output back to the model.
+- **Push-back:** a finish with a test file the run wrote that hasn't passed since the last change to any file is sent back once. A second such finish ends the run with `tests_failed_locally`: nothing is pushed and no PR opens.
+- **Sandbox down:** the model gets `tests_unavailable`, the push-back is lifted, and CI decides as before.
+- **What the overseer sees:** each run as a capability entry named `run_tests (builder-run in a sandbox, not CI)` with the file and the counts. Never the output.
+- **Output room:** a hand-merge build asks for `max_tokens` 16384; other builds keep the configured value.
+
+CI stays the merge gate: no merge check reads a `tests_run` line.
