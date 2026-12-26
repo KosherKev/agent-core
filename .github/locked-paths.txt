@@ -83,3 +83,5 @@ test/vm-service-deploy.test.js
 test/egress-allowlist.test.js
 test/run-export.test.js
 test/test-sandbox.test.js
+test/gateway-runtests.test.js
+test/run-tests-tool.test.js

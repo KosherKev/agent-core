@@ -103,6 +103,7 @@ async function handWorld(merges) {
     toolReply({ tool: 'write_file', path: 'mcp-servers/next-server/server.mjs', content: "import { readFileSync } from 'node:fs';\nexport const n = 1;\n" }),
     toolReply({ tool: 'write_file', path: 'mcp-servers/next-server/package.json', content: '{"name":"next-server","type":"module"}\n' }),
     toolReply({ tool: 'write_file', path: 'test/mcp-next-server.test.js', content: "import { test } from 'node:test';\ntest('x', () => {});\n" }),
+    toolReply({ tool: 'run_tests', path: 'test/mcp-next-server.test.js' }),
     finalReply(),
   ];
   const gw = await startFakeGateway(env, { modelCall: model, requestMerge: merges });
