@@ -6,7 +6,8 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { validateRequest, parseTap, trimOutput, runRequest, safePath, LIMITS, TEST_PATH } from '../deploy/test/test-runner.mjs';
-import { probes, runProbes, FENCE_TEST, FENCE_COUNT } from '../deploy/test/probe.mjs';
+import { probes, runProbes, FENCE_TEST, FENCE_COUNT, send, sendOnce, RETRY } from '../deploy/test/probe.mjs';
+import { createServer } from 'node:net';
 
 // The run_tests sandbox, PR 1 (specs/run-tests-spec.md R1-R4, proof S0-S1): the per-connection runner, its units, the install
 // script and the fence probes. The fence itself (no network, no gateway or runner paths) is systemd's, so it is proved on the VM by
@@ -121,4 +122,26 @@ test('units and install script: the fence directives, one connection at a time, 
   const s = readFileSync(sh, 'utf8');
   for (const x of ['egress-on "$U"', 'U=2040', 'groupadd -g $U $NAME', 'agentgw-mcp', 'systemctl restart agent-test.socket']) assert.ok(s.includes(x), x);
   assert.ok(!/agent-home|credentials/.test(s), 'the install never touches the gateway home');
+});
+
+test('send: a connection systemd closes with no answer (one run at a time) is retried like F2; a partial answer is not; the error code is kept', async () => {
+  const sockPath = join(tmp, 'probe.sock'); let n = 0;
+  const srv = createServer((c) => { n += 1; if (n <= 2) { c.destroy(); return; } c.on('data', () => c.end(`${JSON.stringify({ ok: true, passed: 1, failed: 0 })}\n`)); });
+  await new Promise((r) => srv.listen(sockPath, r));
+  try {
+    const slept = [];
+    const a = await send({ x: 1 }, sockPath, { sleep: async (ms) => { slept.push(ms); } });
+    assert.equal(a.ok, true); assert.equal(n, 3); assert.deepEqual(slept, [100, 200]);
+  } finally { await new Promise((r) => srv.close(r)); }
+  // always refused: stops within the 3 s cap and says why
+  const slept = [];
+  const b = await send({ x: 1 }, join(tmp, 'none.sock'), { sleep: async (ms) => { slept.push(ms); } });
+  assert.equal(b.error, 'connect'); assert.match(b.code, /ENOENT|ECONNREFUSED/);
+  assert.equal(b.retries, undefined, 'a missing socket (ENOENT) is not a busy socket: no retry');
+  const c = await send({ x: 1 }, 'x', { sleep: async (ms) => { slept.length = 0; }, once: async () => ({ error: 'connect', code: 'ECONNRESET', message: 'ECONNRESET', answered: false }) });
+  assert.equal(c.error, 'connect'); assert.ok(c.retries >= 1 && c.retries <= RETRY.RETRIES); assert.match(c.message, /ECONNRESET after \d+ retries/);
+  let calls = 0;
+  const d = await send({ x: 1 }, 'x', { sleep: async () => {}, once: async () => { calls += 1; return { error: 'connect', code: 'ECONNRESET', message: 'x', answered: true }; } });
+  assert.equal(calls, 1, 'part of an answer came: never retried'); assert.equal(d.answered, undefined);
+  assert.equal(typeof sendOnce, 'function');
 });

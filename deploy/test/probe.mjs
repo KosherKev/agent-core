@@ -64,20 +64,40 @@ export function probes({ base = null, withTimeout = true } = {}) {
     (a) => (a.ok === false && a.timeout === true ? null : `expected timeout, got ${JSON.stringify(summary(a))}`)]);
   return list;
 }
-const summary = (a) => (a && a.error ? { error: a.error } : { ok: a?.ok, passed: a?.passed, failed: a?.failed, timeout: a?.timeout });
+const summary = (a) => (a && a.error ? { error: a.error, message: a.message } : { ok: a?.ok, passed: a?.passed, failed: a?.failed, timeout: a?.timeout });
 
-/** Send one request on the socket and read the one-line answer (or { error: 'connect', message }). */
-export function send(req, socketPath = SOCKET, timeoutMs = 100_000) {
+// The socket takes one connection at a time (Accept=yes, MaxConnections=1). A connection that comes while the previous run's
+// instance is still being torn down is accepted and closed by systemd with no answer, so a send that got no answer byte is
+// tried again, like the gateway's F2 "busy" rule: 5 retries, 100 ms doubling to 1.6 s, 3 s of waiting at most. Nothing ran on
+// such a connection, so a retry runs nothing twice. A connection that got part of an answer is never retried.
+export const RETRY = Object.freeze({ RETRIES: 5, FIRST_MS: 100, MAX_MS: 1600, CAP_MS: 3000 });
+const RETRYABLE = new Set(['ECONNRESET', 'EPIPE', 'ECONNREFUSED', 'EAGAIN', 'closed']);
+
+/** One attempt: send one request line and read the one-line answer, or { error, message, code, answered }. */
+export function sendOnce(req, socketPath = SOCKET, timeoutMs = 100_000) {
   return new Promise((resolve) => {
-    let buf = ''; let settled = false;
+    let buf = ''; let settled = false; let answered = false;
     const end = (v) => { if (!settled) { settled = true; resolve(v); } };
     const s = connect(socketPath);
-    s.setTimeout(timeoutMs, () => { s.destroy(); end({ error: 'socket_timeout', message: 'no answer in time' }); });
+    s.setTimeout(timeoutMs, () => { s.destroy(); end({ error: 'socket_timeout', message: 'no answer in time', answered }); });
     s.on('connect', () => s.write(`${JSON.stringify(req)}\n`));
-    s.on('data', (b) => { buf += b.toString('utf8'); const nl = buf.indexOf('\n'); if (nl >= 0) { s.destroy(); try { end(JSON.parse(buf.slice(0, nl))); } catch { end({ error: 'bad_answer', message: 'the answer is not JSON' }); } } });
-    s.on('error', (e) => end({ error: 'connect', message: String(e?.code ?? e?.message ?? e) }));
-    s.on('close', () => end({ error: 'closed', message: 'the connection closed with no answer' }));
+    s.on('data', (b) => { answered = true; buf += b.toString('utf8'); const nl = buf.indexOf('\n'); if (nl >= 0) { s.destroy(); try { end(JSON.parse(buf.slice(0, nl))); } catch { end({ error: 'bad_answer', message: 'the answer is not JSON', answered }); } } });
+    s.on('error', (e) => { const code = String(e?.code ?? 'error'); end({ error: 'connect', code, message: code, answered }); });
+    s.on('close', () => end({ error: 'connect', code: 'closed', message: 'the connection closed with no answer', answered }));
   });
+}
+
+/** Send with the retry rule above. deps (tests): { sleep, once }. A final failure says how many retries were made. */
+export async function send(req, socketPath = SOCKET, { timeoutMs = 100_000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), once = sendOnce } = {}) {
+  let waited = 0; let delay = RETRY.FIRST_MS; let a;
+  for (let i = 0; ; i += 1) {
+    a = await once(req, socketPath, timeoutMs);
+    if (!(a && a.error === 'connect' && !a.answered && RETRYABLE.has(a.code))) break;
+    if (i >= RETRY.RETRIES || waited + delay > RETRY.CAP_MS) return { error: 'connect', code: a.code, message: `${a.code} after ${i} retries`, retries: i };
+    await sleep(delay); waited += delay; delay = Math.min(delay * 2, RETRY.MAX_MS);
+  }
+  if (a && a.answered !== undefined) { const { answered, ...rest } = a; return rest; }
+  return a;
 }
 
 /** Run every probe through `transport` (a request -> answer function). Returns { passed, failed, lines }. */
