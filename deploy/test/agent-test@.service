@@ -1,0 +1,58 @@
+# agent-core test sandbox: one `node --test <file>` per connection, as uid 2040 (agenttest) (specs/run-tests-spec.md R1-R4).
+# Installed by install-test-service.sh as /etc/systemd/system/agent-test@.service. The directive set follows agent-mcp@.service
+# (proved in phase B), with a larger private /tmp for the tree and the gateway's, runner's and secrets' paths made unreachable.
+[Unit]
+Description=agent-core test sandbox (one test run)
+# Refuse to start unless the egress REJECT rules for uid 2040 are in place (the MCP host's root check, outside this sandbox).
+Requires=agent-mcp-egress@2040.service
+After=agent-mcp-egress@2040.service
+
+[Service]
+Type=simple
+User=agenttest
+Group=agenttest
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=/opt/agent-core-node /opt/agent-core-current/deploy/test/test-runner.mjs
+Environment=AGENT_TEST_MIRROR=/var/lib/agent-task/main.git
+Environment=AGENT_TEST_NODE_MODULES=/opt/agent-core-current/node_modules
+WorkingDirectory=/
+UMask=0077
+Restart=no
+# A hard stop above the runner's own 60 s test timeout.
+RuntimeMaxSec=90
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+# Egress none: loopback only in its own namespace (the host REJECT rules for uid 2040 are the second layer).
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+# /run hidden as an empty read-only tmpfs: no gateway socket, no MCP sockets.
+TemporaryFileSystem=/run:ro
+TemporaryFileSystem=/tmp:size=192M,mode=1777
+TemporaryFileSystem=/var/tmp:size=1M,mode=1777
+TemporaryFileSystem=/dev/shm:size=1M,mode=1777
+PrivateIPC=yes
+# The gateway's home (credentials), the agent-core settings, the approved task copies and the other services' state.
+InaccessiblePaths=-/var/lib/agent-gateway -/etc/agent-core -/var/lib/agent-task/tasks -/var/lib/agent-watch -/var/lib/agent-notify -/var/lib/agent-mcp
+CapabilityBoundingSet=
+AmbientCapabilities=
+MemoryMax=512M
+MemorySwapMax=0
+TasksMax=64
+CPUQuota=100%
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

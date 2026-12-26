@@ -82,3 +82,4 @@ src/run/
 test/vm-service-deploy.test.js
 test/egress-allowlist.test.js
 test/run-export.test.js
+test/test-sandbox.test.js
