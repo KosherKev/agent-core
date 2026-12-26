@@ -35,18 +35,19 @@ test('src/gateway does not import from or write to locked paths (it only imports
   }
 });
 
-test('network tokens (fetch(, node:net, node:http(s), WebSocket, XMLHttpRequest) appear only in server.js, client.js, proxy.js, github.js and mcphost.js', () => {
+test('network tokens (fetch(, node:net, node:http(s), WebSocket, XMLHttpRequest) appear only in server.js, client.js, proxy.js, github.js, mcphost.js and testclient.js', () => {
   const banned = /\bfetch\s*\(|fetchFn|node:https?|node:net|XMLHttpRequest|WebSocket/;
-  const allowed = new Set(['server.js', 'client.js', 'proxy.js', 'github.js', 'mcphost.js']);
+  const allowed = new Set(['server.js', 'client.js', 'proxy.js', 'github.js', 'mcphost.js', 'testclient.js']);
   const here = files(join(root, 'src', 'gateway')); const bin = files(join(root, 'bin'));
   for (const f of [...here, ...bin]) {
     const name = f.split('/').pop();
     if (allowed.has(name) && f.includes('/src/gateway/')) continue;
-    assert.ok(!banned.test(readFileSync(f, 'utf8')), `${f} must not carry a network token (only server.js, client.js, proxy.js, github.js and mcphost.js may)`);
+    assert.ok(!banned.test(readFileSync(f, 'utf8')), `${f} must not carry a network token (only server.js, client.js, proxy.js, github.js, mcphost.js and testclient.js may)`);
   }
   // the three allowed files really are the ones that use the network
   assert.match(readFileSync(join(root, 'src', 'gateway', 'server.js'), 'utf8'), /node:net/);
   assert.match(readFileSync(join(root, 'src', 'gateway', 'client.js'), 'utf8'), /node:net/);
+  assert.match(readFileSync(join(root, 'src', 'gateway', 'testclient.js'), 'utf8'), /node:net/);
   assert.match(readFileSync(join(root, 'src', 'gateway', 'github.js'), 'utf8'), /node:https/);
   // mcphost.js is a client of local Unix sockets only (the MCP servers' sockets under mcp.socket_root): node:net, never http(s) or a TCP host/port
   const mcphost = readFileSync(join(root, 'src', 'gateway', 'mcphost.js'), 'utf8');

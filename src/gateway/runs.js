@@ -79,6 +79,13 @@ export function createRunStore(dir, { now = Date.now, fileSync = realFileSync, m
     capabilityCall(runId, { request_id, capability, definition_hash, args_sha256, attempts, result_bytes, ms, outcome, code, busy_retries } = {}) {
       write(runId, { type: 'capability_call', request_id, capability, definition_hash, args_sha256, attempts, result_bytes, ms, outcome, ...(code ? { code: String(code).slice(0, 40) } : {}), ...(Number.isSafeInteger(busy_retries) ? { busy_retries } : {}) });
     },
+    /**
+     * The audit line of one runTests call (run_tests, specs/run-tests-spec.md R1): the test file, the sha256 and size of the files sent (never the
+     * files), the counts and how it ended. Not flushed: nothing is reserved or spent by a test run.
+     */
+    testsRun(runId, { request_id, path, files_sha256, files, bytes, outcome, passed, failed, ms, code, retries } = {}) {
+      write(runId, { type: 'tests_run', ...(typeof request_id === 'string' ? { request_id: request_id.slice(0, 100) } : {}), path: String(path).slice(0, 300), files_sha256, files, bytes, outcome, ...(Number.isSafeInteger(passed) ? { passed } : {}), ...(Number.isSafeInteger(failed) ? { failed } : {}), ...(Number.isSafeInteger(ms) ? { ms } : {}), ...(code ? { code: String(code).slice(0, 40) } : {}), ...(Number.isSafeInteger(retries) ? { retries } : {}) });
+    },
     /** One line per call_capability refused before anything was reserved: the code, and the capability if the request named a well-formed one. The grant ledger is not touched. */
     capabilityRefused(runId, { request_id, capability, code } = {}) {
       write(runId, { type: 'capability_refused', ...(typeof request_id === 'string' ? { request_id: request_id.slice(0, 100) } : {}), ...(typeof capability === 'string' ? { capability: capability.slice(0, 161) } : {}), code: String(code).slice(0, 40) });

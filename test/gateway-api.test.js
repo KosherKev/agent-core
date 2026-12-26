@@ -245,7 +245,7 @@ test('requestMerge and openPullRequest refuse a run that is not open; pushBranch
     }
     const p = await call(s.api, 'pushBranch', { run_id: 'nope', repo: 'o/r', branch: 'task/x', bundle_b64: 'AAAA' });
     assert.equal(p.ok, false); assert.equal(p.error.code, 'run_not_open');
-    assert.equal(METHODS.length, 14); assert.ok(METHODS.includes('openPullRequest') && METHODS.includes('requestMerge') && METHODS.includes('requestReview') && METHODS.includes('call_capability'));
+    assert.equal(METHODS.length, 15); assert.ok(METHODS.includes('runTests') && METHODS.includes('openPullRequest') && METHODS.includes('requestMerge') && METHODS.includes('requestReview') && METHODS.includes('call_capability'));
   } finally { await s.close(); }
 });
 
