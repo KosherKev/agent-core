@@ -196,6 +196,10 @@
       "path": "src/gateway/sys.js"
     },
     {
+      "name": "gateway/testclient",
+      "path": "src/gateway/testclient.js"
+    },
+    {
       "name": "gateway/tools",
       "path": "src/gateway/tools.js"
     },

@@ -59,6 +59,7 @@ export async function startFakeGateway(env, script = {}) {
     pushBranch: () => ({ pushed: true, head_sha: 'b'.repeat(40) }), openPullRequest: () => ({ number: 1 }),
     requestReview: () => ({ verdict: 'approve', reasons: ['matches the spec'] }), requestMerge: () => goodDecision(), endRun: () => ({}),
     modelCall: () => ({ error: { code: 'script_exhausted', message: 'no more scripted model replies' } }),
+    runTests: () => ({ ok: true, passed: 1, failed: 0, timeout: false, failing: [], output: '', ms: 1 }),
   };
   const queues = new Map();
   const answer = async (method, params) => {

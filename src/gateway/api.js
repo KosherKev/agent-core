@@ -19,12 +19,13 @@ import { readHold } from './mergelog.js';
 import { loadRiskTable } from './risk.js';
 import { loadContextPaths } from './context-paths.js';
 import { readCapHolds, heldFor } from './capholds.js';
+import { checkTestRequest, filesSha256, sendTests, shapeAnswer, TEST_LIMITS, SANDBOX_CODES } from './testclient.js';
 import { buildMessages, parseVerdict, reasonShape, diffText, runnerProviders, recordReview, readReviews, readClears, countedReviews, overseerCheck, readGrantSpec, createOverseerSpend, worstCase, sha256, capabilityCallRecord, MAX_CAPABILITY_CALLS_KEPT, MAX_CAPABILITY_CALLS_SHOWN, MAX_TOKENS } from './overseer.js';
 
 
 export const GATEWAY_VERSION = 'm1a.1';
 export const NOT_IMPLEMENTED = 'not implemented in M1a';
-export const METHODS = Object.freeze(['ping', 'openRun', 'endRun', 'reserve', 'settle', 'release', 'modelCall', 'call_capability', 'journalAppend', 'journalRead', 'pushBranch', 'openPullRequest', 'requestMerge', 'requestReview']);
+export const METHODS = Object.freeze(['ping', 'openRun', 'endRun', 'reserve', 'settle', 'release', 'modelCall', 'call_capability', 'journalAppend', 'journalRead', 'pushBranch', 'openPullRequest', 'requestMerge', 'requestReview', 'runTests']);
 
 class RequestError extends Error { constructor(code, message) { super(message); this.name = 'RequestError'; this.code = code; } }
 const bad = (m) => new RequestError('invalid_request', m);
@@ -55,7 +56,7 @@ function pick(o, keys) { const out = {}; for (const k of keys) if (o && o[k] !==
  * `transport` is the injectable provider HTTP function (tests only; the default is the real client inside proxy.js).
  * handle(request) -> response; it never throws. Every response (ok or error) for a known run carries `budget`.
  */
-export function createGatewayApi({ config, store, runs, credentials, priceTable, now = Date.now, transport, log = () => {}, makeSink, access = 'kernel-permissions', layoutInfo = () => ({}), approvals, pusher, github, riskTable, contextPaths, specDeps, mono = () => process.hrtime.bigint(), mergeDeps = {}, mcpDeps = {}, instanceId = randomBytes(16).toString('hex'), requestCacheMax = config.request_cache_max ?? 1024 }) {
+export function createGatewayApi({ config, store, runs, credentials, priceTable, now = Date.now, transport, log = () => {}, makeSink, access = 'kernel-permissions', layoutInfo = () => ({}), approvals, pusher, github, riskTable, contextPaths, specDeps, mono = () => process.hrtime.bigint(), mergeDeps = {}, mcpDeps = {}, testDeps = {}, instanceId = randomBytes(16).toString('hex'), requestCacheMax = config.request_cache_max ?? 1024 }) {
   const redact = makeRedactor(credentials.secrets());
   const git = pusher ?? createPusher({ config, credentials, redact, log, now });
   const gh = github ?? createGithubClient({ config, credentials });
@@ -313,7 +314,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
         return createMeter(p.grant, { now, priceTable, model, ledger: store.meterLedger(), runId: p.run_id, ...(makeSink ? { sink: makeSink(p.run_id) } : {}) });
       });
       const left = Math.max(0, Date.parse(p.grant.expires_at) - now());
-      const r = { meter, reservations: new Map(), inflight: 0, grant: structuredClone(p.grant), capDrift: new Set(), capLog: [], capLogTotal: 0, pushing: false, merging: false, reviewing: false, merged: null, deadline_mono: mono() + BigInt(Number.isFinite(left) ? left : 0) * 1_000_000n };
+      const r = { meter, reservations: new Map(), inflight: 0, grant: structuredClone(p.grant), capDrift: new Set(), capLog: [], capLogTotal: 0, testCalls: 0, testing: false, pushing: false, merging: false, reviewing: false, merged: null, deadline_mono: mono() + BigInt(Number.isFinite(left) ? left : 0) * 1_000_000n };
       open.set(p.run_id, r);
       try { await runs.start(p.run_id, { provider: p.provider, model: p.model }); } catch (e) { open.delete(p.run_id); try { meter.end('failed'); } catch { /* conservative: reservations stay counted */ } throw e instanceof DurabilityError ? new RequestError('request_start_not_durable', 'the run record could not be made durable on disk; the run was not opened (fail closed); use a new run_id to try again') : e; }
       return { result: { run_id: p.run_id }, run: r };
@@ -509,6 +510,45 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
       const o = await entry.done;
       if (o.err) throw o.err;
       return { result: o.result, run: r };
+    },
+    async runTests(p) {
+      // run_tests (specs/run-tests-spec.md R1, R3, R4, R6): the builder's test file and its scoped files go to the sandbox (uid 2040, no network,
+      // no view of this gateway). The gateway checks them against the run's grant, keeps one audit line per call (the files' sha256, never the
+      // files) and shows the counts to the overseer. Nothing is reserved or spent, and no merge check reads it: CI stays the merge gate.
+      const r = run(p.run_id);
+      if (typeof p.request_id !== 'string' || !/^[A-Za-z0-9._:-]{1,100}$/.test(p.request_id)) throw bad('request_id is missing or malformed');
+      const line = (extra) => { try { runs.testsRun(p.run_id, { request_id: p.request_id, path: typeof p.path === 'string' ? p.path.slice(0, 300) : '', ...extra }); } catch { log('a tests_run line could not be written'); } };
+      if (!grantStillApproved(r)) { line({ outcome: 'refused', code: 'grant_revoked' }); throw new RequestError('grant_revoked', 'the grant behind this run is no longer approved; refusing'); }
+      const c = checkTestRequest(p, r.grant);
+      if (!c.ok) { line({ outcome: 'refused', code: c.code }); throw new RequestError(c.code, c.message); }
+      if (r.testing) throw new RequestError('busy', 'a test run is already in progress on this run');
+      if (r.testCalls >= TEST_LIMITS.MAX_CALLS_PER_RUN) { line({ outcome: 'refused', code: 'tests_limit' }); throw new RequestError('tests_limit', `this run has used its ${TEST_LIMITS.MAX_CALLS_PER_RUN} test runs`); }
+      r.testing = true; r.testCalls += 1; r.inflight += 1;
+      const t0 = now();
+      const base = { files_sha256: filesSha256(c.req.files), files: Object.keys(c.req.files).length, bytes: c.bytes };
+      try {
+        const sent = await (testDeps.send ?? sendTests)(c.req, testDeps.sendOptions ?? {});
+        const ms = Math.max(0, Math.round(now() - t0));
+        if (sent.answer === undefined) {
+          line({ ...base, outcome: 'error', code: 'tests_unavailable', ms, retries: sent.retries });
+          throw new RequestError('tests_unavailable', `the test sandbox could not be reached (${String(sent.transport).slice(0, 40)}); the build goes on without it`);
+        }
+        const a = sent.answer;
+        if (!a || typeof a !== 'object' || Array.isArray(a)) { line({ ...base, outcome: 'error', code: 'tests_unavailable', ms }); throw new RequestError('tests_unavailable', 'the test sandbox answered with something that is not a result'); }
+        if (typeof a.error === 'string') {
+          const known = SANDBOX_CODES.includes(a.error) && a.error !== 'internal';
+          line({ ...base, outcome: known ? 'refused' : 'error', code: known ? a.error : 'tests_unavailable', ms, retries: sent.retries });
+          throw new RequestError(known ? a.error : 'tests_unavailable', `the test sandbox did not run the test: ${redact(String(a.message ?? a.error)).replace(/[^\x20-\x7e]/g, '?').slice(0, 200)}`);
+        }
+        const res = shapeAnswer(a, redact);
+        line({ ...base, outcome: res.timeout ? 'timeout' : res.ok ? 'passed' : 'failed', passed: res.passed, failed: res.failed, ms, retries: sent.retries });
+        // what the overseer sees: the file and the counts, never the output text (memory only, like the capability calls)
+        try {
+          r.capLogTotal += 1;
+          if (r.capLog.length < MAX_CAPABILITY_CALLS_KEPT) r.capLog.push(Object.freeze({ capability: 'run_tests (builder-run in a sandbox, not CI)', arguments: c.req.path, outcome: `passed ${res.passed}, failed ${res.failed}${res.timeout ? ', stopped at the time limit' : ''}` }));
+        } catch { log('a test run could not be kept for the review'); }
+        return { result: res, run: r };
+      } finally { r.testing = false; r.inflight -= 1; }
     },
     async journalAppend(p) {
       const r = liveRun(p.run_id);

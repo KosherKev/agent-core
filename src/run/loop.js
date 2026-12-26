@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, unlinkSync, rmSync, copyFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, unlinkSync, rmSync, copyFileSync, lstatSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request as gatewayRequest } from '../gateway/client.js';
@@ -7,7 +7,7 @@ import { discoveryPath, readDiscovery } from '../gateway/discovery.js';
 import { makeRedactor } from '../builder-redact.js';
 import { makeRunConfig } from './config.js';
 import { checkTask, loadTask, TASK_ID } from './task.js';
-import { runBuilder } from './builder.js';
+import { runBuilder, HAND_MERGE_MAX_TOKENS } from './builder.js';
 import { checkScopeInClone, checkChanges, lockedEntries, parseRaw, parseKind, jsModes, SCOPE_LIMITS } from './scope.js';
 import { writeReport } from './report.js';
 
@@ -36,6 +36,34 @@ export function decisionPending(failing) {
   return failing.length > 0 && failing.every(allowed) && (prTransient || ciPending);
 }
 
+/** run_tests (specs/run-tests-spec.md R1, R4): the files a test run sends, which are the run's scoped files as they are now in its clone. Regular files
+ * only (no links), at most 50 files and 400000 bytes; more is refused with files_too_large so the model can narrow its scope or files. */
+export const TEST_FILES_LIMITS = Object.freeze({ MAX_FILES: 50, MAX_BYTES: 400_000 });
+export function scopedFiles(workdir, scope) {
+  const out = {}; let bytes = 0; let count = 0;
+  const tooMany = () => Object.assign(new Error(`the scoped files are over ${TEST_FILES_LIMITS.MAX_FILES} files or ${TEST_FILES_LIMITS.MAX_BYTES} bytes`), { code: 'files_too_large' });
+  const add = (rel) => {
+    const st = lstatSync(join(workdir, rel));
+    if (!st.isFile()) return;
+    count += 1; bytes += st.size;
+    if (count > TEST_FILES_LIMITS.MAX_FILES || bytes > TEST_FILES_LIMITS.MAX_BYTES) throw tooMany();
+    out[rel] = readFileSync(join(workdir, rel), 'utf8');
+  };
+  const walk = (rel) => {
+    for (const n of readdirSync(join(workdir, rel)).sort()) {
+      if (n === '.git' || n === 'node_modules' || n === '.agent-runs') continue;
+      const r = `${rel}/${n}`; const st = lstatSync(join(workdir, r));
+      if (st.isDirectory()) walk(r); else if (st.isFile()) add(r);
+    }
+  };
+  for (const e of scope) {
+    const rel = e.replace(/\/+$/, '');
+    if (!existsSync(join(workdir, rel))) continue;
+    const st = lstatSync(join(workdir, rel));
+    if (e.endsWith('/') && st.isDirectory()) walk(rel); else if (st.isFile()) add(rel);
+  }
+  return out;
+}
 const stamp = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, '');
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const defaultPidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
@@ -195,10 +223,12 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
 
     // 7. build
     let n = 0;
+    // R7: a hand-merge build (a new server or the like) asks for room to write a whole file in one reply; the meter still clamps it to the grant
+    const maxTokens = handMerge ? Math.max(config.max_tokens, HAND_MERGE_MAX_TOKENS) : config.max_tokens;
     const model = async (messages) => {
       n += 1; const request_id = `${runId}:m${n}`;
       for (let tryNo = 0; tryNo < 2; tryNo += 1) {
-        const r = await call('modelCall', { run_id: runId, request_id, provider: config.provider, model: config.model, messages, max_tokens: config.max_tokens }, config.model_timeout_ms);
+        const r = await call('modelCall', { run_id: runId, request_id, provider: config.provider, model: config.model, messages, max_tokens: maxTokens }, config.model_timeout_ms);
         if (r.transport) { if (tryNo === 0) continue; return { ok: false, kind: 'failed', code: 'transport', message: 'the model call failed twice' }; }
         if (r.ok) return { ok: true, message: r.result?.message ?? null, finish_reason: r.result?.finish_reason ?? null };
         const { code, message } = r.error;
@@ -244,8 +274,20 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
         return null;
       } catch { return 'the changed files could not be listed'; }
     };
-    const built = await runBuilder({ workdir, task: t, config, model, capability, check, redact, rec: { attempt: (a, b, c) => attempt(a, b, c), issue: (k, c, s, d, f) => issue(c, s, d, f, k) } });
-    rep.builder = { status: built.status, steps: built.steps, tool_calls: built.tool_calls, ...(built.capability_calls ? { capability_calls: built.capability_calls } : {}) };
+    // run_tests (scoped runs): the test file and the scoped files go to the gateway, which checks them and runs them in the sandbox. A refusal or an
+    // unreachable sandbox goes back to the model as an error; only a lost run or a used-up grant ends the build.
+    let tn = 0;
+    const runTests = t.kind !== 'scoped' ? null : async (path) => {
+      tn += 1; const request_id = `${runId}:t${tn}`;
+      let files; try { files = scopedFiles(workdir, t.scope); } catch (e) { return { ok: false, kind: 'error', code: e.code ?? 'files_unreadable', message: e.code ? e.message : 'the scoped files could not be read' }; }
+      const r = await call('runTests', { run_id: runId, request_id, path, base_sha: rep.base_sha, files }, config.model_timeout_ms);
+      if (r.transport) return { ok: false, kind: 'error', code: 'transport', message: 'the test run got no answer from the gateway' };
+      if (r.ok) return { ok: true, result: r.result };
+      const { code, message } = r.error;
+      return { ok: false, kind: LOST_CODES.has(code) ? 'lost' : GRANT_CODES.has(code) ? 'grant_limit' : 'error', code, message };
+    };
+    const built = await runBuilder({ workdir, task: t, config, model, capability, check, runTests, redact, rec: { attempt: (a, b, c) => attempt(a, b, c), issue: (k, c, s, d, f) => issue(c, s, d, f, k) } });
+    rep.builder = { status: built.status, steps: built.steps, tool_calls: built.tool_calls, ...(built.capability_calls ? { capability_calls: built.capability_calls } : {}), ...(built.tests ? { tests: built.tests } : {}) };
     if (built.status === 'lost') { gone = true; return result(EXIT.UNKNOWN, 'failed', { code: built.code ?? 'run_not_open', detail: 'the gateway lost the run during the build' }); }
     if (built.status === 'grant_limit') return end(EXIT.GRANT_LIMIT, 'failed', { code: built.code ?? 'grant_limit', detail: built.detail }, { endOutcome: 'failed' });
     if (built.status === 'scope') return end(EXIT.FAILED, 'refused', { code: 'write_outside_scope', detail: built.detail }, { endOutcome: 'refused' });
@@ -256,6 +298,8 @@ export async function runTask({ task, config = makeRunConfig(), deps = {} }) {
       await issue('improvement', 'low', `extension request: ${q.missing_capability}: ${q.why}`.slice(0, 600), `proposed: ${q.proposed_approach}`.slice(0, 600), 'extension-request');
       return end(EXIT.FAILED, 'failed', { code: 'needs_capability', detail: `the builder asked for a capability it lacks: ${q.missing_capability}` }, { endOutcome: 'failed' });
     }
+    // R5: a test the run wrote never passed in the sandbox, after one push-back: nothing is pushed, no PR opens with red CI
+    if (built.status === 'tests_failed') return end(EXIT.FAILED, 'failed', { code: 'tests_failed_locally', detail: built.detail }, { endOutcome: 'failed' });
     if (built.status !== 'completed') return end(EXIT.FAILED, 'failed', { code: 'build_failed', detail: built.detail }, { endOutcome: 'failed' });
 
     // 8 and 9. commit, then the pre-push check; nothing leaves this machine until the check passes

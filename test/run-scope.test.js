@@ -235,7 +235,7 @@ test('end to end, the W4 case: a whole-file rewrite of an existing test is refus
   const rewrite = toolReply({ tool: 'write_file', path: 'test/s.test.js', content: "import x from 'y';\nconst cases = ['Bearer [REDACTED]'];\nconst s = 'c\\u00E9d\\u2014e';\n// more\n" });
   const add = toolReply({ tool: 'replace_in_file', path: 'test/s.test.js', old: '// end\n', new: "// end\nconst more = '[REDACTED]';\n" });
   const read = toolReply({ tool: 'read_file', path: 'test/s.test.js' });
-  const w = await scopedWorld(['test/s.test.js'], [read, rewrite, add, finalReply()], { 'test/s.test.js': testFile });
+  const w = await scopedWorld(['test/s.test.js'], [read, rewrite, add, toolReply({ tool: 'run_tests', path: 'test/s.test.js' }), finalReply()], { 'test/s.test.js': testFile });
   try {
     const r = await w.run();
     assert.equal(r.exit, EXIT.OK, JSON.stringify(r.report.stop));
