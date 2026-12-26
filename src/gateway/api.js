@@ -514,7 +514,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
     async runTests(p) {
       // run_tests (specs/run-tests-spec.md R1, R3, R4, R6): the builder's test file and its scoped files go to the sandbox (uid 2040, no network,
       // no view of this gateway). The gateway checks them against the run's grant, keeps one audit line per call (the files' sha256, never the
-      // files) and shows the counts to the overseer. Nothing is reserved or spent, and no merge check reads it: CI stays the merge gate.
+      // files; the failing tests' names and first messages) and shows the counts to the overseer. Nothing is reserved or spent, and no merge check reads it: CI stays the merge gate.
       const r = run(p.run_id);
       if (typeof p.request_id !== 'string' || !/^[A-Za-z0-9._:-]{1,100}$/.test(p.request_id)) throw bad('request_id is missing or malformed');
       const line = (extra) => { try { runs.testsRun(p.run_id, { request_id: p.request_id, path: typeof p.path === 'string' ? p.path.slice(0, 300) : '', ...extra }); } catch { log('a tests_run line could not be written'); } };
@@ -541,7 +541,7 @@ export function createGatewayApi({ config, store, runs, credentials, priceTable,
           throw new RequestError(known ? a.error : 'tests_unavailable', `the test sandbox did not run the test: ${redact(String(a.message ?? a.error)).replace(/[^\x20-\x7e]/g, '?').slice(0, 200)}`);
         }
         const res = shapeAnswer(a, redact);
-        line({ ...base, outcome: res.timeout ? 'timeout' : res.ok ? 'passed' : 'failed', passed: res.passed, failed: res.failed, ms, retries: sent.retries });
+        line({ ...base, outcome: res.timeout ? 'timeout' : res.ok ? 'passed' : 'failed', passed: res.passed, failed: res.failed, ms, retries: sent.retries, failing: res.failing });
         // what the overseer sees: the file and the counts, never the output text (memory only, like the capability calls)
         try {
           r.capLogTotal += 1;

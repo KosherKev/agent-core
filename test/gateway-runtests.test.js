@@ -122,6 +122,22 @@ test('runTests: a scoped run sends only its checked request, gets the shaped res
   assert.deepEqual([fail.lines()[0].outcome, fail.lines()[0].retries], ['timeout', 1]);
 });
 
+test('a failing run keeps the failing tests\' names and first messages in its tests_run line, redacted, at most 20; a passing one keeps none', async () => {
+  const failing = Array.from({ length: 25 }, (_, i) => ({ name: `case ${i}`, message: `expected 1, got 2 ${FAKE_KEY}` }));
+  const s = setup({ send: () => ({ answer: { ok: false, passed: 0, failed: 25, timeout: false, failing, output: 'not ok' }, retries: 0 }) });
+  await openRun(s);
+  assert.equal((await s.call('runTests', req())).ok, true);
+  const [l] = s.lines();
+  assert.equal(l.failing.length, 20); assert.equal(l.failing[0].name, 'case 0'); assert.match(l.failing[0].message, /^expected 1, got 2 /);
+  assert.ok(!JSON.stringify(l).includes(FAKE_KEY), 'redacted');
+  const p = setup(); await openRun(p); await p.call('runTests', req());
+  assert.equal(p.lines()[0].failing, undefined);
+  const dir = mkdtempSync(join(tmpdir(), 'rt-runs-')); const store = createRunStore(dir);
+  store.testsRun('r9', { path: 'test/x.test.js', outcome: 'failed', failing: Array.from({ length: 25 }, () => ({ name: 'n'.repeat(300), message: 'm'.repeat(300) })) });
+  const own = JSON.parse(readFileSync(join(dir, 'r9.jsonl'), 'utf8').trim());
+  assert.deepEqual([own.failing.length, own.failing[0].name.length, own.failing[0].message.length], [20, 120, 200], 'the run store caps them too');
+});
+
 test('runTests refusals: no scope, a non-test file, outside the scope, a run that is not open, a bad request_id; each refused before the sandbox, with a line', async () => {
   const s = setup();
   await openRun(s);

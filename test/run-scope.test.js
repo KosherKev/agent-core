@@ -268,20 +268,20 @@ async function drive(task, replies, cfg = {}) {
   return { r, w, seen, attempts };
 }
 
-test('push-back: a narration-only final answer gets one push-back, then the writes happen and the build completes (the e2b case)', async () => {
+test('push-back: a narration-only final answer is pushed back, then the writes happen and the build completes (the e2b case)', async () => {
   const { r, w, seen, attempts } = await drive(pbTask(), [finalReply('I will now create the files for the server.'), toolReply({ tool: 'write_file', path: 'docs/new.md', content: 'hello\n' }), finalReply('Wrote docs/new.md.')]);
   assert.equal(r.status, 'completed'); assert.equal(r.wrote, true); assert.equal(readFileSync(join(w, 'docs', 'new.md'), 'utf8'), 'hello\n');
   const after = seen[1];
   assert.deepEqual(after.slice(-2).map((x) => x.role), ['assistant', 'user']);
   assert.equal(after.at(-2).content, 'I will now create the files for the server.');
   assert.equal(after.at(-1).content, noChangePushBack(['docs/'], null));
-  assert.match(after.at(-1).content, /^NOT DONE: no file has been changed yet, and a plain-text reply ends the run\./);
+  assert.match(after.at(-1).content, /^NOT DONE: no file has been changed yet, and two plain-text replies in a row end the run\./);
   assert.match(after.at(-1).content, /write_file to create a new file, or replace_in_file to change an existing one/);
-  assert.ok(attempts.some(([t, o, why]) => /final answer with no file changed/.test(t) && o === 'failed' && /pushed back once/.test(why)));
+  assert.ok(attempts.some(([t, o, why]) => /final answer with no file changed/.test(t) && o === 'failed' && /pushed back \(use the write tools\)/.test(why)));
   assert.equal(r.steps, 3);
 });
 
-test('push-back happens once: a second final answer with nothing written fails as before, with the same detail', async () => {
+test('two plain-text replies in a row with nothing written fail as before, with the same detail', async () => {
   const { r, seen } = await drive(pbTask(), [finalReply('I will now create the files.'), finalReply('Done, the files are created.')]);
   assert.equal(r.status, 'failed'); assert.equal(r.detail, 'finished_without_changing_a_file'); assert.equal(r.wrote, false);
   assert.equal(seen.length, 2);
@@ -301,6 +301,12 @@ test('push-back leaves request_capability alone: after the push-back a request s
   assert.equal(r.status, 'needs_capability'); assert.equal(r.request.missing_capability, 'repo-history');
   const direct = await drive(pbTask(), [toolReply(req)]);
   assert.equal(direct.r.status, 'needs_capability'); assert.equal(direct.r.steps, 1, 'no push-back when the first reply is a request');
+});
+
+test('a plain-text reply after a tool call is pushed back again: plan, read, plan again, then the write completes the build', async () => {
+  const { r, seen } = await drive(pbTask(), [finalReply('I will read first.'), toolReply({ tool: 'list_dir', path: 'docs/' }), finalReply('Now I will write it.'), toolReply({ tool: 'write_file', path: 'docs/new.md', content: 'hello\n' }), finalReply('Wrote it.')]);
+  assert.equal(r.status, 'completed', r.detail);
+  assert.equal(seen.filter((m) => m.at(-1).content === noChangePushBack(['docs/'], null)).length, 2, 'pushed back twice, never two in a row');
 });
 
 test('push-back text is fixed: nothing from the goal or the model reply is echoed into it', () => {

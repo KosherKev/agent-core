@@ -83,8 +83,10 @@ export function createRunStore(dir, { now = Date.now, fileSync = realFileSync, m
      * The audit line of one runTests call (run_tests, specs/run-tests-spec.md R1): the test file, the sha256 and size of the files sent (never the
      * files), the counts and how it ended. Not flushed: nothing is reserved or spent by a test run.
      */
-    testsRun(runId, { request_id, path, files_sha256, files, bytes, outcome, passed, failed, ms, code, retries } = {}) {
-      write(runId, { type: 'tests_run', ...(typeof request_id === 'string' ? { request_id: request_id.slice(0, 100) } : {}), path: String(path).slice(0, 300), files_sha256, files, bytes, outcome, ...(Number.isSafeInteger(passed) ? { passed } : {}), ...(Number.isSafeInteger(failed) ? { failed } : {}), ...(Number.isSafeInteger(ms) ? { ms } : {}), ...(code ? { code: String(code).slice(0, 40) } : {}), ...(Number.isSafeInteger(retries) ? { retries } : {}) });
+    testsRun(runId, { request_id, path, files_sha256, files, bytes, outcome, passed, failed, ms, code, retries, failing } = {}) {
+      // the failing tests' names and first messages (already redacted and made plain by the gateway), so the run file alone says why a run failed
+      const fl = Array.isArray(failing) ? failing.slice(0, 20).map((f) => ({ name: String(f?.name ?? '').slice(0, 120), message: String(f?.message ?? '').slice(0, 200) })) : [];
+      write(runId, { type: 'tests_run', ...(typeof request_id === 'string' ? { request_id: request_id.slice(0, 100) } : {}), path: String(path).slice(0, 300), files_sha256, files, bytes, outcome, ...(Number.isSafeInteger(passed) ? { passed } : {}), ...(Number.isSafeInteger(failed) ? { failed } : {}), ...(Number.isSafeInteger(ms) ? { ms } : {}), ...(code ? { code: String(code).slice(0, 40) } : {}), ...(Number.isSafeInteger(retries) ? { retries } : {}), ...(fl.length ? { failing: fl } : {}) });
     },
     /** One line per call_capability refused before anything was reserved: the code, and the capability if the request named a well-formed one. The grant ledger is not touched. */
     capabilityRefused(runId, { request_id, capability, code } = {}) {
