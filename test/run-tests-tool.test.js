@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, mkdirSync, symlinkSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runBuilder, systemPrompt, testsPushBack, testResultText, RUN_TESTS_MAX_CALLS, HAND_MERGE_MAX_TOKENS, TOOL_NAMES } from '../src/run/builder.js';
+import { runBuilder, systemPrompt, testsPushBack, testResultText, repeatFailureNudge, REPEAT_FAILS, RUN_TESTS_MAX_CALLS, HAND_MERGE_MAX_TOKENS, TOOL_NAMES } from '../src/run/builder.js';
 import { runTask, EXIT, scopedFiles, TEST_FILES_LIMITS } from '../src/run/loop.js';
 import { makeTask } from '../src/run/task.js';
 import { makeEnv, startFakeGateway, toolReply, finalReply, baseDeps, git } from './run-fake-gateway.test.js';
@@ -147,6 +147,45 @@ test('the tests push-back is fixed text: the file, the runs left, and that the n
   assert.match(t, /^NOT DONE: run_tests has not passed on test\/thing\.test\.js since your last change\. You have 1 test run left\. Your next reply must be one JSON tool object/);
   assert.match(t, /A plain-text reply now ends the run with nothing pushed\./);
   assert.match(testsPushBack([T], 4), /You have 4 test runs left\./);
+});
+
+// ---------- the fail-twice nudge (N7 rerun 2: a wrong test kept failing while the model kept changing a correct server) ----------
+const failWith = (...names) => ({ ok: true, result: { ok: false, passed: 3, failed: names.length, timeout: false, failing: names.map((n) => ({ name: n, message: 'expected X' })), output: 'not ok' } });
+const edit = (n) => toolReply({ tool: 'replace_in_file', path: 'src/thing/a.js', old: `= ${n};`, new: `= ${n + 1};` });
+test('the n7-r4 path: the same test fails twice, the second result tells the model to check it against the goal; it fixes the test and the build completes', async () => {
+  const x = world({ replies: [writeTest(), runT(), edit(1), runT(), toolReply({ tool: 'replace_in_file', path: T, old: '{});', new: '{}); // fixed' }), runT(), finalReply('Fixed the test.')],
+    tests: (_p, n) => (n <= 2 ? failWith('run_review trims a small record') : PASS) });
+  const r = await x.go();
+  assert.equal(r.status, 'completed', r.detail);
+  const results = x.seen.map((m) => m.at(-1).content).filter((c) => /^TOOL RESULT[\s\S]*run_tests /.test(c));
+  assert.equal(results.length, 3);
+  assert.doesNotMatch(results[0], /CHECK THE TEST/, 'not on the first failure');
+  assert.ok(results[1].includes(repeatFailureNudge(['run_review trims a small record'])), 'on the second');
+  assert.ok(results[1].indexOf('CHECK THE TEST') < results[1].indexOf('NEXT:'), 'before the NEXT line');
+  assert.doesNotMatch(results[2], /CHECK THE TEST/, 'not on a passing run');
+  assert.equal(r.tests.nudges, 1);
+  assert.ok(x.attempts.some((a) => /nudged to check 1 repeated failure\(s\) against the goal/.test(a.why)));
+});
+
+test('the nudge names only the tests that failed again, keeps naming them while they fail, and needs the same test file', async () => {
+  const T2 = 'test/other.test.js';
+  const x = world({ scope: ['src/thing/', 'test/'], replies: [writeTest(), toolReply({ tool: 'write_file', path: T2, content: "import { test } from 'node:test';\ntest('b', () => {});\n" }),
+    runT(), runT(T2), runT(), runT(), finalReply()],
+    tests: (p, n) => (p === T2 ? failWith('alpha') : n === 1 ? failWith('alpha', 'beta') : failWith('alpha', 'gamma')) });
+  await x.go();
+  const results = x.seen.map((m) => m.at(-1).content).filter((c) => /^TOOL RESULT[\s\S]*run_tests /.test(c));
+  assert.doesNotMatch(results[1], /CHECK THE TEST/, 'alpha in another file is another test');
+  assert.ok(results[2].includes(repeatFailureNudge(['alpha'])), 'alpha again in the first file; beta and gamma failed once each');
+  assert.ok(results[3].includes(repeatFailureNudge(['alpha', 'gamma'])), 'alpha still failing, still named; gamma now failed twice');
+});
+
+test('the nudge is fixed text around the test names: it points at the goal and says when to fix the test instead', () => {
+  const t = repeatFailureNudge(['a', 'b']);
+  assert.equal(REPEAT_FAILS, 2);
+  assert.match(t, /^CHECK THE TEST: these tests have now failed 2 or more times:\n- a\n- b\nBefore you change the code again, read the task goal \(the first user message\)/);
+  assert.match(t, /If the goal asks for what the test expects, fix the code\. If the goal does not ask for it, the test is wrong: fix the test instead\.$/);
+  assert.doesNotMatch(testResultText(T, { ok: false, passed: 0, failed: 1, failing: [{ name: 'a', message: 'm' }] }), /CHECK THE TEST/, 'no names given, no nudge');
+  assert.doesNotMatch(testResultText(T, { ok: true, passed: 1, failed: 0 }, ['a']), /CHECK THE TEST/, 'never on a pass');
 });
 
 test('testResultText: a passing run shows the counts only; a failing one adds the failing tests and the output tail', () => {
