@@ -33,6 +33,7 @@ A scoped run whose paths reach `test/` gets one more tool: `{"tool":"run_tests",
 
 - **Limits:** 6 runs a build (both the builder and the gateway count), 60 s a run, 6000 characters of output back to the model.
 - **Push-back:** a plain-text finish with a test file the run wrote that hasn't passed since the last change to any file is sent back, with the number of test runs left. It ends the run with `tests_failed_locally` (nothing pushed, no PR) when the test runs are used up, or on a second plain-text reply in a row with no tool call between. A failed test result ends by telling the model to fix and run the test again. The no-change push-back follows the same two-in-a-row rule.
+- **Same test failing twice:** from the second failing run of a test (same file and test name), the result also tells the model to check what that test expects against the task goal, and to fix the test instead of the code when the goal doesn't ask for it. The report's `tests` block counts these as `nudges`, and the run's attempt line says `nudged`.
 - **Sandbox down:** the model gets `tests_unavailable`, the push-back is lifted, and CI decides as before.
 - **What the overseer sees:** each run as a capability entry named `run_tests (builder-run in a sandbox, not CI)` with the file and the counts. Never the output.
 - **Output room:** a hand-merge build asks for `max_tokens` 16384; other builds keep the configured value.
